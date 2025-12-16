@@ -1,0 +1,14 @@
+# dbmate configuration
+# https://github.com/amacneil/dbmate
+
+# Directory containing migration files
+migrations_dir: ./db/migrations
+
+# Path to dump database schema
+schema_file: ./db/schema.sql
+
+# Name of the migrations tracking table
+migrations_table: schema_migrations
+
+# Allow setting no-dump-schema to true if you never want to generate schema.sql
+# no_dump_schema: false
