@@ -1,14 +1,16 @@
 # dbmate configuration
 # https://github.com/amacneil/dbmate
+#
+# Usage:
+#   PostgreSQL: DATABASE_URL="postgresql://..." dbmate -d ./db/migrations/postgresql up
+#   SQLite:     DATABASE_URL="sqlite:./db.sqlite" dbmate -d ./db/migrations/sqlite up
+#   MySQL:      DATABASE_URL="mysql://..." dbmate -d ./db/migrations/mysql up
 
-# Directory containing migration files
-migrations_dir: ./db/migrations
+# Default migrations directory (PostgreSQL)
+migrations_dir: ./db/migrations/postgresql
 
 # Path to dump database schema
 schema_file: ./db/schema.sql
 
 # Name of the migrations tracking table
 migrations_table: schema_migrations
-
-# Allow setting no-dump-schema to true if you never want to generate schema.sql
-# no_dump_schema: false

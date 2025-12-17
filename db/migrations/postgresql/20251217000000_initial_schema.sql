@@ -3,7 +3,7 @@
 -- Schema version tracking
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY,
-    applied_at TEXT NOT NULL DEFAULT (datetime('now')),
+    applied_at TIMESTAMP NOT NULL DEFAULT NOW(),
     description TEXT NOT NULL
 );
 
@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS workflow_definitions (
     workflow_name TEXT NOT NULL,
     source_hash TEXT NOT NULL,
     source_code TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
     PRIMARY KEY (workflow_name, source_hash)
 );
 
@@ -29,13 +29,14 @@ CREATE TABLE IF NOT EXISTS workflow_instances (
     status TEXT NOT NULL DEFAULT 'running',
     current_activity_id TEXT,
     continued_from TEXT,
-    started_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    started_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
     input_data TEXT NOT NULL,
     output_data TEXT,
     locked_by TEXT,
-    locked_at TEXT,
+    locked_at TIMESTAMP,
     lock_timeout_seconds INTEGER,
+    lock_expires_at TIMESTAMP,
     CONSTRAINT valid_status CHECK (
         status IN ('running', 'completed', 'failed', 'waiting_for_event', 'waiting_for_timer', 'waiting_for_message', 'compensating', 'cancelled', 'recurred')
     ),
@@ -48,18 +49,22 @@ CREATE INDEX IF NOT EXISTS idx_instances_workflow ON workflow_instances(workflow
 CREATE INDEX IF NOT EXISTS idx_instances_owner ON workflow_instances(owner_service);
 CREATE INDEX IF NOT EXISTS idx_instances_framework ON workflow_instances(framework);
 CREATE INDEX IF NOT EXISTS idx_instances_locked ON workflow_instances(locked_by, locked_at);
+CREATE INDEX IF NOT EXISTS idx_instances_lock_expires ON workflow_instances(lock_expires_at);
 CREATE INDEX IF NOT EXISTS idx_instances_updated ON workflow_instances(updated_at);
 CREATE INDEX IF NOT EXISTS idx_instances_hash ON workflow_instances(source_hash);
 CREATE INDEX IF NOT EXISTS idx_instances_continued_from ON workflow_instances(continued_from);
+CREATE INDEX IF NOT EXISTS idx_instances_resumable ON workflow_instances(status, locked_by);
 
 -- Workflow execution history (for deterministic replay)
 CREATE TABLE IF NOT EXISTS workflow_history (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id SERIAL PRIMARY KEY,
     instance_id TEXT NOT NULL,
     activity_id TEXT NOT NULL,
     event_type TEXT NOT NULL,
-    event_data TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    data_type TEXT NOT NULL DEFAULT 'json',
+    event_data TEXT,
+    event_data_binary BYTEA,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
     FOREIGN KEY (instance_id) REFERENCES workflow_instances(instance_id) ON DELETE CASCADE,
     CONSTRAINT unique_instance_activity UNIQUE (instance_id, activity_id)
 );
@@ -69,13 +74,15 @@ CREATE INDEX IF NOT EXISTS idx_history_created ON workflow_history(created_at);
 
 -- Archived workflow history (for recur pattern)
 CREATE TABLE IF NOT EXISTS workflow_history_archive (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id SERIAL PRIMARY KEY,
     instance_id TEXT NOT NULL,
     activity_id TEXT NOT NULL,
     event_type TEXT NOT NULL,
-    event_data TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    archived_at TEXT NOT NULL DEFAULT (datetime('now')),
+    data_type TEXT NOT NULL DEFAULT 'json',
+    event_data TEXT,
+    event_data_binary BYTEA,
+    created_at TIMESTAMP NOT NULL,
+    archived_at TIMESTAMP NOT NULL DEFAULT NOW(),
     FOREIGN KEY (instance_id) REFERENCES workflow_instances(instance_id) ON DELETE CASCADE
 );
 
@@ -84,12 +91,12 @@ CREATE INDEX IF NOT EXISTS idx_history_archive_archived ON workflow_history_arch
 
 -- Compensation transactions (LIFO stack for Saga pattern)
 CREATE TABLE IF NOT EXISTS workflow_compensations (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id SERIAL PRIMARY KEY,
     instance_id TEXT NOT NULL,
     activity_id TEXT NOT NULL,
     activity_name TEXT NOT NULL,
     args TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
     FOREIGN KEY (instance_id) REFERENCES workflow_instances(instance_id) ON DELETE CASCADE
 );
 
@@ -97,12 +104,12 @@ CREATE INDEX IF NOT EXISTS idx_compensations_instance ON workflow_compensations(
 
 -- Timer subscriptions (for wait_timer)
 CREATE TABLE IF NOT EXISTS workflow_timer_subscriptions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id SERIAL PRIMARY KEY,
     instance_id TEXT NOT NULL,
     timer_id TEXT NOT NULL,
-    expires_at TEXT NOT NULL,
+    expires_at TIMESTAMP NOT NULL,
     activity_id TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
     FOREIGN KEY (instance_id) REFERENCES workflow_instances(instance_id) ON DELETE CASCADE,
     CONSTRAINT unique_instance_timer UNIQUE (instance_id, timer_id)
 );
@@ -112,10 +119,10 @@ CREATE INDEX IF NOT EXISTS idx_timer_subscriptions_instance ON workflow_timer_su
 
 -- Group memberships (Erlang pg style)
 CREATE TABLE IF NOT EXISTS workflow_group_memberships (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id SERIAL PRIMARY KEY,
     instance_id TEXT NOT NULL,
     group_name TEXT NOT NULL,
-    joined_at TEXT NOT NULL DEFAULT (datetime('now')),
+    joined_at TIMESTAMP NOT NULL DEFAULT NOW(),
     FOREIGN KEY (instance_id) REFERENCES workflow_instances(instance_id) ON DELETE CASCADE,
     CONSTRAINT unique_instance_group UNIQUE (instance_id, group_name)
 );
@@ -128,10 +135,12 @@ CREATE TABLE IF NOT EXISTS outbox_events (
     event_id TEXT PRIMARY KEY,
     event_type TEXT NOT NULL,
     event_source TEXT NOT NULL,
-    event_data TEXT NOT NULL,
+    data_type TEXT NOT NULL DEFAULT 'json',
+    event_data TEXT,
+    event_data_binary BYTEA,
     content_type TEXT NOT NULL DEFAULT 'application/json',
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    published_at TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    published_at TIMESTAMP,
     status TEXT NOT NULL DEFAULT 'pending',
     retry_count INTEGER DEFAULT 0,
     last_error TEXT,
@@ -144,14 +153,14 @@ CREATE INDEX IF NOT EXISTS idx_outbox_published ON outbox_events(published_at);
 
 -- Channel messages (persistent message queue)
 CREATE TABLE IF NOT EXISTS channel_messages (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id SERIAL PRIMARY KEY,
     channel TEXT NOT NULL,
     message_id TEXT NOT NULL UNIQUE,
     data_type TEXT NOT NULL,
     data TEXT,
-    data_binary BLOB,
+    data_binary BYTEA,
     metadata TEXT,
-    published_at TEXT NOT NULL DEFAULT (datetime('now')),
+    published_at TIMESTAMP NOT NULL DEFAULT NOW(),
     CONSTRAINT valid_data_type CHECK (data_type IN ('json', 'binary')),
     CONSTRAINT data_type_consistency CHECK (
         (data_type = 'json' AND data IS NOT NULL AND data_binary IS NULL) OR
@@ -164,13 +173,14 @@ CREATE INDEX IF NOT EXISTS idx_channel_messages_id ON channel_messages(id);
 
 -- Channel subscriptions
 CREATE TABLE IF NOT EXISTS channel_subscriptions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id SERIAL PRIMARY KEY,
     instance_id TEXT NOT NULL,
     channel TEXT NOT NULL,
     mode TEXT NOT NULL,
     activity_id TEXT,
     cursor_message_id INTEGER,
-    subscribed_at TEXT NOT NULL DEFAULT (datetime('now')),
+    timeout_at TIMESTAMP,
+    subscribed_at TIMESTAMP NOT NULL DEFAULT NOW(),
     FOREIGN KEY (instance_id) REFERENCES workflow_instances(instance_id) ON DELETE CASCADE,
     CONSTRAINT valid_mode CHECK (mode IN ('broadcast', 'competing')),
     CONSTRAINT unique_instance_channel UNIQUE (instance_id, channel)
@@ -179,14 +189,15 @@ CREATE TABLE IF NOT EXISTS channel_subscriptions (
 CREATE INDEX IF NOT EXISTS idx_channel_subscriptions_channel ON channel_subscriptions(channel);
 CREATE INDEX IF NOT EXISTS idx_channel_subscriptions_instance ON channel_subscriptions(instance_id);
 CREATE INDEX IF NOT EXISTS idx_channel_subscriptions_waiting ON channel_subscriptions(channel, activity_id);
+CREATE INDEX IF NOT EXISTS idx_channel_subscriptions_timeout ON channel_subscriptions(timeout_at);
 
 -- Channel delivery cursors (broadcast mode: track who read what)
 CREATE TABLE IF NOT EXISTS channel_delivery_cursors (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id SERIAL PRIMARY KEY,
     channel TEXT NOT NULL,
     instance_id TEXT NOT NULL,
     last_delivered_id INTEGER NOT NULL,
-    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
     FOREIGN KEY (instance_id) REFERENCES workflow_instances(instance_id) ON DELETE CASCADE,
     CONSTRAINT unique_channel_instance UNIQUE (channel, instance_id)
 );
@@ -197,12 +208,22 @@ CREATE INDEX IF NOT EXISTS idx_channel_delivery_cursors_channel ON channel_deliv
 CREATE TABLE IF NOT EXISTS channel_message_claims (
     message_id TEXT PRIMARY KEY,
     instance_id TEXT NOT NULL,
-    claimed_at TEXT NOT NULL DEFAULT (datetime('now')),
+    claimed_at TIMESTAMP NOT NULL DEFAULT NOW(),
     FOREIGN KEY (message_id) REFERENCES channel_messages(message_id) ON DELETE CASCADE,
     FOREIGN KEY (instance_id) REFERENCES workflow_instances(instance_id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_channel_message_claims_instance ON channel_message_claims(instance_id);
+
+-- System locks (for coordinating background tasks across pods)
+CREATE TABLE IF NOT EXISTS system_locks (
+    lock_name TEXT PRIMARY KEY,
+    locked_by TEXT,
+    locked_at TIMESTAMP,
+    lock_expires_at TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_system_locks_expires ON system_locks(lock_expires_at);
 
 
 -- migrate:down
