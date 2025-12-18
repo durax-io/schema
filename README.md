@@ -2,8 +2,8 @@
 
 Shared database schema for [Durax](https://github.com/durax-io) - a multi-language durable execution framework.
 
-- [edda](https://github.com/durax-io/edda) (Python)
-- [romancy](https://github.com/durax-io/romancy) (Go)
+- [edda](https://github.com/i2y/edda) (Python)
+- [romancy](https://github.com/i2y/romancy) (Go)
 
 ## Quick Start
 
