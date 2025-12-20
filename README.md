@@ -48,6 +48,10 @@ dbmate status   # Check migration status
 dbmate down     # Rollback latest migration
 ```
 
+## Documentation
+
+- [Column Values Reference](docs/column-values.md) - Standard values for database columns across all implementations
+
 ## License
 
 MIT
