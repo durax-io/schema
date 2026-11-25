@@ -1,0 +1,65 @@
+name: spec
+
+# Cross-checks the formal spec suite two ways:
+#   1. Go exhaustive checkers (fast, dependency-free)
+#   2. Real TLC model checker — guards against the Go transcriptions
+#      drifting from the .tla models of record.
+#
+# For every spec, the "protected" config must pass cleanly and the
+# "unprotected" config MUST report the invariant violation — otherwise
+# the model has lost discriminating power.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  spec:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Download tla2tools
+        run: curl -sL -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+
+      - name: Go exhaustive checkers
+        run: cd spec && go test ./...
+
+      - name: TLC cross-check
+        working-directory: spec
+        run: |
+          set -e
+          # cfg|spec|expect (pass|violation)
+          matrix="
+          TaskClaim_new|TaskClaim|pass
+          TaskClaim_old|TaskClaim|violation
+          TaskReclaim_new|TaskReclaim|pass
+          TaskReclaim_old|TaskReclaim|violation
+          SupervisorRestart_strict|SupervisorRestart|pass
+          SupervisorRestart_racy|SupervisorRestart|violation
+          "
+          fail=0
+          for row in $matrix; do
+            cfg="${row%%|*}"; rest="${row#*|}"
+            spec="${rest%%|*}"; expect="${rest#*|}"
+            out=$(java -cp ../tla2tools.jar tlc2.TLC -deadlock -config "$cfg.cfg" "$spec.tla" 2>&1) || true
+            if echo "$out" | grep -q "Error: Invariant"; then result=violation; else result=pass; fi
+            if [ "$result" = "$expect" ]; then
+              echo "OK   $cfg ($expect as expected)"
+            else
+              echo "FAIL $cfg: expected $expect, got $result"
+              echo "$out" | tail -20
+              fail=1
+            fi
+          done
+          exit $fail
