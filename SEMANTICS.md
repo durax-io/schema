@@ -74,6 +74,23 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 - Capability checks on direct channels use the logical channel name,
   not the instance-suffixed one.
 
+### 3b. Sandboxed actors (Phase B)
+
+- `workflow_instances.sandboxed` is integer boolean state (`0` or `1`).
+  An unsandboxed parent may start a child with `sandboxed: true`.
+- A sandboxed instance MUST NOT mint capabilities: implementations reject
+  `issue_capability` when the caller's own instance row has `sandboxed=1`.
+- Sandbox state is inherited downward: when instance creation names a
+  parent (spawn/supervision) or a continuation (`continued_from`), a
+  sandboxed parent forces the child/continuation row to `sandboxed=1`.
+  There is no operation that clears the flag.
+- Delegation needs no additional mechanism: a parent passes existing
+  capability tokens to the child through the child input.
+- Phase B enforcement is application-layer only. Code running in the
+  worker process can still bypass it by using storage directly; hard
+  database enforcement (for example PostgreSQL row-level security) is
+  Phase C scope and is not implied by this flag.
+
 ## 4. Tasks (claimable work items)
 
 - `actor_tasks` is the language-neutral work queue: post (with optional

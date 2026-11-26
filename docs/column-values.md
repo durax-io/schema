@@ -65,6 +65,16 @@ All event types use **PascalCase** for cross-language consistency.
 | `invalid` | Event is malformed and cannot be published |
 | `expired` | Event expired before it could be published |
 
+## workflow_instances.sandboxed
+
+| Value | Description |
+|-------|-------------|
+| `0` | Instance is unsandboxed and may mint capabilities |
+| `1` | Instance is sandboxed; capability minting is forbidden and children inherit the flag |
+
+This is stored as `INTEGER` rather than a dialect-native boolean for
+cross-database consistency.
+
 ## workflow_instances.framework
 
 | Value | Description |
