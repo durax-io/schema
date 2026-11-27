@@ -1,0 +1,68 @@
+# TLC verdict for every config in this directory.
+#   <cfg> <module> <expect> [<property>]
+# expect: pass | safety (invariant or action property) | liveness (temporal)
+# For safety, <property> must be the one TLC reports as violated.
+# tlc-check.sh fails on any other outcome, including TLC errors.
+
+InstanceClaim_old                       InstanceClaim               safety    NoStaleWrite
+InstanceClaim_new                       InstanceClaim               pass
+InstanceClaim_live                      InstanceClaim               pass
+InstanceClaim_atomic_unfenced           InstanceClaim               safety    NoStaleWrite
+InstanceClaim_racy_fenced               InstanceClaim               safety    LegitimateWriters
+InstanceClaimVerdict_foundrows          InstanceClaimVerdict        pass
+InstanceClaimVerdict_changedrows        InstanceClaimVerdict        safety    NoFalseLoss
+InstanceClaimVerdict_foundrows_live     InstanceClaimVerdict        pass
+InstanceClaimVerdict_changedrows_live   InstanceClaimVerdict        liveness
+
+EpochFencing_old                        EpochFencing                safety    NoStaleWrite
+EpochFencing_new                        EpochFencing                pass
+EpochFencingRuns_none                   EpochFencingRuns            safety    NoStaleWrite
+EpochFencingRuns_worker                 EpochFencingRuns            safety    NoStaleWrite
+EpochFencingRuns_worker1                EpochFencingRuns            safety    NoStaleWrite
+EpochFencingRuns_epoch                  EpochFencingRuns            pass
+EpochFencingRuns_witness                EpochFencingRuns            safety    NoTwoRunsSameWorker
+
+CompetingMessageClaim_old               CompetingMessageClaim       liveness
+CompetingMessageClaim_new               CompetingMessageClaim       pass
+CompetingMessageClaimSplit_split_once   CompetingMessageClaimSplit  safety    AtMostOneConsume
+CompetingMessageClaimSplit_split_lost   CompetingMessageClaimSplit  safety    NoLostMessage
+CompetingMessageClaimSplit_waitonly_once CompetingMessageClaimSplit safety    AtMostOneConsume
+CompetingMessageClaimSplit_waitonly_lost CompetingMessageClaimSplit pass
+CompetingMessageClaimSplit_atomic_once  CompetingMessageClaimSplit  pass
+CompetingMessageClaimSplit_atomic_lost  CompetingMessageClaimSplit  safety    NoLostMessage
+CompetingMessageClaimSplit_fixed        CompetingMessageClaimSplit  pass
+
+WaitRegistration_old                    WaitRegistration            safety    NoMissedWakeup
+WaitRegistration_new                    WaitRegistration            pass
+WaitRegistration_residual               WaitRegistration            safety    NoMissedWakeup
+WaitRegistration_sweep                  WaitRegistration            pass
+WaitRegistrationSub_head_reg            WaitRegistrationSub         safety    RegConsistent
+WaitRegistrationSub_head_res            WaitRegistrationSub         safety    NoResurrection
+WaitRegistrationSub_unfencedreg_reg     WaitRegistrationSub         safety    RegConsistent
+WaitRegistrationSub_unfencedreg_res     WaitRegistrationSub         safety    NoResurrection
+WaitRegistrationSub_noclear_reg         WaitRegistrationSub         safety    RegConsistent
+WaitRegistrationSub_noclear_res         WaitRegistrationSub         safety    NoResurrection
+WaitRegistrationSub_guardonly_reg       WaitRegistrationSub         safety    RegConsistent
+WaitRegistrationSub_guardonly_res       WaitRegistrationSub         pass
+WaitRegistrationSub_fixed               WaitRegistrationSub         pass
+WaitRegistrationSub_fixed_guarded       WaitRegistrationSub         pass
+
+TaskClaim_old                           TaskClaim                   safety    SingleClaimant
+TaskClaim_new                           TaskClaim                   pass
+TaskClaimReadBack_order                 TaskClaimReadBack           safety    ReadBackIsOwnClaim
+TaskClaimReadBack_byid                  TaskClaimReadBack           pass
+
+TaskReclaim_old                         TaskReclaim                 safety    NoClobber
+TaskReclaim_new                         TaskReclaim                 pass
+TaskReclaimAttempts_claimant            TaskReclaimAttempts         safety    NoStaleAttemptLands
+TaskReclaimAttempts_attempt             TaskReclaimAttempts         pass
+
+SupervisorRestart_strict                SupervisorRestart           pass
+SupervisorRestart_racy                  SupervisorRestart           safety    CompletedNeverRespawned
+SupervisorRestartCAS_sticky             SupervisorRestartCAS        pass
+SupervisorRestartCAS_nonsticky          SupervisorRestartCAS        safety    CompletedNeverRespawned
+SupervisorRestartCAS_snapshot           SupervisorRestartCAS        safety    CompletedNeverRespawned
+
+ActorFS_old                             ActorFS                     safety    NoLostUpdate
+ActorFS_new                             ActorFS                     pass
+ActorFS_lww_monotonic                   ActorFS                     safety    VersionNeverRegresses

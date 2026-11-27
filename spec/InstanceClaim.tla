@@ -141,7 +141,7 @@ Write(w) ==
             /\ wrote'     = [wrote EXCEPT ![w] = TRUE]
             /\ staleWrite' = staleWrite
        ELSE /\ wrote'     = [wrote EXCEPT ![w] = TRUE]
-            /\ staleWrite' = staleWrite \/ lockHolder # w
+            /\ staleWrite' = (staleWrite \/ lockHolder # w)
     /\ UNCHANGED <<lockHolder, leaseExpired, believes, pc, sawFree, legit>>
 
 \* The heartbeat or a rejected write (ErrLockNotHeld) aborts the run.

@@ -121,23 +121,8 @@ func TestEpochFencing_UnfencedViolated(t *testing.T) {
 	t.Logf("unfenced: violation after %d states at %+v", n, *bad)
 }
 
-// Same-worker reacquisition: after w loses and re-acquires, its old epoch
-// must not write — the case epoch suffixing exists for.
-func TestEpochFencing_ReacquireRejected(t *testing.T) {
-	var bad *efState
-	efReach(true, func(s efState) bool {
-		// w1 currently holds epoch e, but also previously held e' < e:
-		// a write under heldEpoch=w1's current epoch is fine; the fence
-		// check itself is epoch equality, already covered — here verify
-		// no state has wrote[]>0 attributed under a non-current epoch.
-		if s.staleWrite {
-			b := s
-			bad = &b
-			return false
-		}
-		return true
-	})
-	if bad != nil {
-		t.Fatalf("stale write reachable: %+v", *bad)
-	}
-}
+// NOTE: a same-worker reacquisition test cannot live here: this state
+// machine keeps one heldEpoch per worker, so a re-acquire overwrites the
+// old credential and fencing on worker id alone already passes. The
+// per-run model EpochFencingRuns.tla covers that case (worker-id fencing
+// violates NoStaleWrite there; epoch fencing holds).

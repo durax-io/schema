@@ -14,6 +14,12 @@ EXTENDS Naturals, FiniteSets
 (* Configs:                                                                 *)
 (*   old: unfenced writes (stale holders can write) -> NoStaleWrite violated*)
 (*   new: fenced writes                             -> NoStaleWrite holds   *)
+(*                                                                          *)
+(* LIMITATION: heldEpoch[w] holds ONE credential per worker, so a          *)
+(* re-acquire overwrites the old run's epoch and the critical case above  *)
+(* is not representable here: fencing on `holder = w` alone passes the    *)
+(* same 129 states. EpochFencingRuns.tla keeps one credential per run and  *)
+(* shows worker-id fencing failing and epoch fencing holding.             *)
 (***************************************************************************)
 
 CONSTANTS Workers,        \* set of worker ids
@@ -55,17 +61,16 @@ Expire ==
     /\ UNCHANGED <<epoch, heldEpoch, wrote, staleWrite>>
 
 \* Fenced write attempt: succeeds iff the writer's epoch is current.
+\* (Each worker writes at most once -- same bound as epoch_check_test.go.)
 WWrite(w) ==
-    LET stale == holder # w \/ heldEpoch[w] # epoch
-        unfenced == ~Fenced /\ stale /\ heldEpoch[w] > 0
-    IN
-        IF Fenced
-        THEN /\ ~wrote[w]
-             /\ holder = w /\ heldEpoch[w] = epoch
-             /\ wrote' = [wrote EXCEPT ![w] = TRUE]
-        ELSE /\ heldEpoch[w] > 0
-             /\ wrote' = [wrote EXCEPT ![w] = TRUE]
-             /\ staleWrite' = staleWrite \/ (holder # w \/ heldEpoch[w] # epoch)
+    /\ heldEpoch[w] > 0
+    /\ ~wrote[w]
+    /\ IF Fenced
+       THEN /\ holder = w /\ heldEpoch[w] = epoch
+            /\ wrote' = [wrote EXCEPT ![w] = TRUE]
+            /\ UNCHANGED staleWrite
+       ELSE /\ wrote' = [wrote EXCEPT ![w] = TRUE]
+            /\ staleWrite' = (staleWrite \/ holder # w \/ heldEpoch[w] # epoch)
     /\ UNCHANGED <<epoch, holder, heldEpoch>>
 
 Next == \E w \in Workers : Acquire(w) \/ WWrite(w) \/ Expire

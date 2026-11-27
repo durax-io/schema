@@ -29,7 +29,7 @@ type tcState struct {
 }
 
 func (s tcState) key() string {
-	return fmt.Sprintf("%d%d|%s%s|%s%s|%d%d|%v",
+	return fmt.Sprintf("%d,%d|%s,%s|%s,%s|%d,%d|%v",
 		s.state[0], s.state[1], s.claimedBy[0], s.claimedBy[1],
 		s.picked[0], s.picked[1], s.won[0], s.won[1], s.violated)
 }

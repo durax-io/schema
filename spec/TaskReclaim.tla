@@ -35,9 +35,10 @@ VARIABLES
     phase,      \* phase[w] in {"idle","busy","execed"}
     execs,      \* execs[w]: number of side-effect executions by w
     writer,     \* worker whose completion write landed, or none
-    clobbered   \* TRUE once a write overwrote an already-done row
+    clobbered,  \* TRUE once a write overwrote an already-done row
+    writes      \* number of completion writes that landed
 
-vars == <<state, claimedBy, phase, execs, writer, clobbered>>
+vars == <<state, claimedBy, phase, execs, writer, clobbered, writes>>
 
 None == "none"
 
@@ -48,6 +49,7 @@ Init ==
     /\ execs = [w \in Workers |-> 0]
     /\ writer = None
     /\ clobbered = FALSE
+    /\ writes = 0
 
 \* CAS claim: only when still open (TaskClaim covers the race itself).
 Claim(w) ==
@@ -56,7 +58,7 @@ Claim(w) ==
     /\ state' = "claimed"
     /\ claimedBy' = w
     /\ phase' = [phase EXCEPT ![w] = "busy"]
-    /\ UNCHANGED <<execs, writer, clobbered>>
+    /\ UNCHANGED <<execs, writer, clobbered, writes>>
 
 \* The work itself. Unconditional: once the claim is held the worker does
 \* the side effect regardless of what the DB row later becomes.
@@ -65,7 +67,7 @@ ExecSideEffect(w) ==
     /\ execs[w] < 2
     /\ execs' = [execs EXCEPT ![w] = @ + 1]
     /\ phase' = [phase EXCEPT ![w] = "execed"]
-    /\ UNCHANGED <<state, claimedBy, writer, clobbered>>
+    /\ UNCHANGED <<state, claimedBy, writer, clobbered, writes>>
 
 \* Completion write. Fenced: lands only if the row still names w as the
 \* claimant — models WHERE claimed_by = w AND state = 'claimed'.
@@ -79,7 +81,8 @@ WriteCompletion(w) ==
         THEN /\ clobbered' = \/ clobbered \/ (state = "done")
              /\ state' = "done"
              /\ writer' = w
-        ELSE UNCHANGED <<state, writer, clobbered>>
+             /\ writes' = writes + 1
+        ELSE UNCHANGED <<state, writer, clobbered, writes>>
     /\ phase' = [phase EXCEPT ![w] = "idle"]
     /\ UNCHANGED <<claimedBy, execs>>
 
@@ -89,7 +92,7 @@ Reclaim ==
     /\ state = "claimed"
     /\ state' = "open"
     /\ claimedBy' = None
-    /\ UNCHANGED <<phase, execs, writer, clobbered>>
+    /\ UNCHANGED <<phase, execs, writer, clobbered, writes>>
 
 Next ==
     \/ \E w \in Workers : Claim(w) \/ ExecSideEffect(w) \/ WriteCompletion(w)
@@ -100,8 +103,8 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 \* A write never overwrites an already-completed task row.
 NoClobber == ~clobbered
 
-\* At most one completion write ever lands.
-SingleWriter ==
-    writer = None \/ state = "done"
+\* At most one completion write ever lands. (The original definition,
+\* writer = None \/ state = "done", is a tautology: state never leaves done.)
+SingleWriter == writes <= 1
 
 ====

@@ -47,7 +47,7 @@ func trNext(s trState, fenced bool) []trState {
 			out = append(out, n)
 		}
 		// Side effect: unconditional once claim held
-		if s.phase[w] == 1 {
+		if s.phase[w] == 1 && s.execs[w] < 2 { // same per-worker cap as TaskReclaim.tla
 			n := s
 			n.execs[w]++
 			n.phase[w] = 2
@@ -93,10 +93,6 @@ func trExplore(t *testing.T, fenced bool) (states int, clobberedSeen, dupExecSee
 		}
 		if s.execs[0]+s.execs[1] >= 2 {
 			dupExecSeen = true
-		}
-		// cap unbounded exec growth: duplicate execution proven at 2
-		if s.execs[0]+s.execs[1] > 2 {
-			continue
 		}
 		for _, n := range trNext(s, fenced) {
 			k := trKey(n)

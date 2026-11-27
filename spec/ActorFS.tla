@@ -98,12 +98,20 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 NoLostUpdate ==
     \A v \in 0..MaxVersion : Cardinality(winsAt[v]) <= 1
 
-\* Successful updates only ever extend the file — version never regresses
-\* and a stored file cannot silently disappear.
+\* State sanity (this is NOT monotonicity: it cannot see a regression).
 VersionMonotonic == version >= 0 /\ (exists => version >= 1)
+
+\* Successful writes only ever extend the file: the stored version never
+\* regresses. An action property -- check it under PROPERTIES.
+VersionNeverRegresses == [][version' >= version]_version
 
 \* Liveness: every writer that entered a write attempt resolves it
 \* (ok or conflict) — CAS never leaves a writer stuck mid-attempt.
 AttemptResolves == \A w \in Writers : hasRead[w] ~> (outcome[w] # "none")
+
+\* AttemptResolves needs per-writer fairness: under WF_vars(Next) alone one
+\* writer can loop WCreate(conflict)/WRetry forever while the other never
+\* moves (TLC: "Temporal property AttemptResolves was violated").
+FairSpec == Spec /\ \A w \in Writers : WF_vars(WCreate(w) \/ WUpdate(w))
 
 ====
