@@ -61,6 +61,18 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 - Each attempt of a transactional activity runs in its own transaction;
   a failed attempt is rolled back before the next one starts, so none of
   its writes, outbox events or post-commit callbacks survive.
+- An activity called inside another activity's body (or inside a
+  compensation) is part of the outer one, as a primitive is (§2a): its
+  function runs directly, in the outer attempt's transaction if there is
+  one. It takes no activity id and records nothing. Its own retry
+  policy, timeout and compensation do not apply, and no activity hooks
+  run for it. An error it raises is the outer attempt's error, handled
+  by the outer activity's retry policy. A manual id given to such a call
+  is ignored. Before this rule the inner call took an id from the
+  workflow's counter; a replay, which returns the outer result without
+  running its body, did not, so a later top-level call of the same
+  activity received the nested call's result. History recorded that way
+  is left as it is.
 - Channel receives, timer sleeps, and event waits are suspension points
   whose outcomes are recorded; replay consumes the recordings.
 - Anything nondeterministic needed by workflow logic (status reads of
@@ -346,6 +358,13 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   `SQLITE_BUSY_SNAPSHOT` when another connection wrote in between
   (`busy_timeout` does not help). An activity attempt that fails this way
   is rolled back and run again in a new transaction; the restart is not a
-  retry (at most 10 restarts). An activity nested in another activity's
-  transaction does not restart on its own; the error goes to the outer
-  attempt.
+  retry (at most 10 restarts). An activity called inside another
+  activity's body is part of the outer attempt (§2), so a conflict there
+  restarts the outer attempt. An attempt that runs inside a transaction
+  it did not begin (edda's workflow-level `ctx.transaction()`) does not
+  restart on its own; the error goes to the code that began the
+  transaction. A savepoint belongs to its enclosing transaction even
+  when it holds that transaction's first write: a driver that sends
+  BEGIN only before the first write (Python's sqlite3) must be made to
+  begin the transaction before the SAVEPOINT, or releasing the savepoint
+  commits.
