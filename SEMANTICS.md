@@ -18,29 +18,87 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 - A workflow instance runs on at most one worker at a time. Mutual
   exclusion is a database claim, not an external lock service.
 - `TryAcquireLock` is a single conditional UPDATE; the row counts as
-  acquired iff `RowsAffected == 1`. No check-then-act.
+  acquired iff `RowsAffected == 1`. No check-then-act. `RowsAffected`
+  must count matched rows, not changed rows (MySQL: `clientFoundRows` /
+  `CLIENT_FOUND_ROWS`): a same-holder re-acquire or heartbeat in the same
+  second as the previous write changes no column value and would report
+  0. Model: `spec/InstanceClaimVerdict.tla`.
 - Locks are leases (`lock_timeout_seconds`, default 300), extended by
   heartbeat while running. Writes that mutate instance state
   (status/output/history append) are **fenced**: they carry the holder
   identity in their WHERE clause and fail for non-holders.
-- Epoch fencing: the claim token embeds a monotonically increasing epoch.
-  A stale holder detecting `ErrLockNotHeld` must abort its run without
-  further writes.
+- Epoch fencing: every claim gets a fresh, unique token in `locked_by`
+  (romancy `NewLockIdentity`: `workerID#<64 random bits>`), and fenced
+  writes compare it for equality. Uniqueness is what matters, not order:
+  a worker that loses its lease and re-acquires gets a new token, so the
+  old run's writes fail. Fencing on the worker id alone does not achieve
+  this. A stale holder detecting `ErrLockNotHeld` must abort its run
+  without further writes.
 - A crashed worker's instances are recovered by the stale-lock sweep,
   which re-claims expired leases and resumes them. Re-execution is safe
   because workflow logic is deterministic replay over recorded history.
-- Model: `spec/InstanceClaim.tla`, `spec/EpochFencing.tla`.
+- Model: `spec/InstanceClaim.tla`, `spec/EpochFencing.tla`,
+  `spec/EpochFencingRuns.tla` (per-run credentials).
+- Terminal statuses are exactly `completed`, `failed` and `cancelled`,
+  and they are sticky: no timer, channel, completion, cancel or resume
+  path moves a row off them. `recurred` is not terminal (§5).
+- `cancel` is accepted for `running`, `waiting_for_*` and `recurred`
+  instances only. A `compensating` instance is already winding down;
+  cancelling it would stop its compensations half-way, so cancel answers
+  "not cancellable" and leaves it alone.
 
 ## 2. Deterministic replay
 
 - Workflow code must be deterministic: all side effects live inside
   activities. Activity results are recorded in history exactly once
   (`{name}:{counter}` IDs) and replayed from cache.
+- Activity failures are history too. When an activity gives up (a
+  terminal error, or its retry policy is exhausted) the failure is
+  recorded as `ActivityFailed` at the activity id, for transactional
+  activities as well: the failed attempt's transaction is rolled back
+  first, then the failure is appended in its own fenced write. A replay
+  returns the recorded failure and does not run the body again.
+- Each attempt of a transactional activity runs in its own transaction;
+  a failed attempt is rolled back before the next one starts, so none of
+  its writes, outbox events or post-commit callbacks survive.
 - Channel receives, timer sleeps, and event waits are suspension points
   whose outcomes are recorded; replay consumes the recordings.
 - Anything nondeterministic needed by workflow logic (status reads of
   other instances, time, randomness) must enter through an activity or a
   recorded suspension outcome.
+
+### 2a. Kernel primitives are recorded steps
+
+- A kernel primitive called from workflow code (names, monitors,
+  capabilities, tasks, channel reads, publish/send_to) runs once and
+  records its outcome in history; a replay returns the record. A step
+  with a side effect proves the lock, applies the effect and records the
+  outcome in one transaction, so a run that lost its lease applies
+  nothing.
+- Inside an activity body a primitive runs directly: the activity is the
+  recorded unit, and the primitive consumes no step id.
+- A read step can run more than once when the worker dies before its
+  record commits; later steps only ever observe the recorded outcome.
+- A step records a returned value or a kernel-defined error. The codes:
+  `task_conflict`, `task_not_found`, `actor_name_taken`, `fs_conflict`,
+  `sandboxed`, `channel_forbidden`, `not_owner`, `cursor_not_found`,
+  `invalid_argument` (argument validation, unserializable payloads, bad
+  paths or kinds: anything detected before storage is touched). A replay
+  restores the code as the port's error class.
+- Any other error (driver and storage errors, unexpected exceptions) is
+  not recorded: it **aborts the run**. The primitive raises a run-abort
+  error, every later primitive and activity in the same run fails with
+  the same error, and the engine ends the run without completing,
+  failing or compensating the instance. It releases the lock and leaves
+  the instance `running`, so a later run replays and executes the
+  primitive again. In Python the abort error derives from
+  `BaseException`, in Ruby from `Exception`, so ordinary handlers do not
+  swallow it.
+- Lock loss and cancellation of the run's context (shutdown) end a run
+  the same way: no compensation, no recorded failure, no completion.
+- A blocking receive refused on a sealed channel records the refusal
+  (code `channel_forbidden`) at the receive's id, so a replay returns the
+  same error even after the grants changed.
 
 ## 3. Channels
 
@@ -51,13 +109,46 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 - Competing delivery is a claim race resolved by a conditional UPDATE —
   exactly one claimant wins; losing claimants must not observe the
   message as theirs. Model: `spec/CompetingMessageClaim.tla`.
+- Claiming, recording the message in the consumer's history and deleting
+  it are one transaction that re-checks the claim. As separate statements,
+  a stale-claim takeover between claim and record lets two consumers
+  record the same message. A push delivery writes into a subscriber's
+  wait slot only while that subscriber is waiting on the channel;
+  otherwise nothing ever reads the record and the message is lost.
+  Model: `spec/CompetingMessageClaimSplit.tla`.
 - Receive/registering a wait and releasing the instance lock is one
   atomic storage operation; a message pending at registration time keeps
   the instance runnable instead (missed-wakeup closure).
   Model: `spec/WaitRegistration.tla`.
+- The registration is fenced: it changes nothing unless the caller still
+  holds the lock. The sweep that returns a waiting instance with a
+  pending message to running clears its wait registration (activity id,
+  timeout) in the same statement, and timeout or delivery resumes move
+  only `waiting` to `running`. A wait registration therefore exists only
+  while the instance is waiting, and a completed instance is never
+  resumed. Model: `spec/WaitRegistrationSub.tla`.
 - Transactional publishing: messages inserted inside an activity
   transaction are only delivered to waiting subscribers after commit;
   rollback undoes both.
+- Direct channels are private. Subscribing to, receiving from or reading
+  (cursor reads, try-receive) a channel `L:X`, where `X` is the id of an
+  existing instance other than the caller, fails with
+  `channel_forbidden` whatever the seal state. Every `:` is a candidate
+  split point, since instance ids may contain `:`. Sending to `L:X`
+  (send_to, a publish to the physical name, a targeted CloudEvent) stays
+  allowed.
+- Cursor reads are read steps and need a `channel_sub` token on a sealed
+  channel:
+  - `read_channel_since(channel, message_id)` returns the messages after
+    `message_id`, a message id read earlier from the same channel. When
+    no message with that id exists on the channel any more (consumed,
+    cleaned up, or never there) the read fails with `cursor_not_found`
+    instead of returning the whole channel. An empty id reads from the
+    beginning.
+  - `read_channel_after(channel, after_id)` takes the numeric row id of
+    the last message read and returns the messages with a larger id, in
+    id order. It keeps working after the cursor message is deleted; `0`
+    reads from the beginning. Returned messages carry both ids.
 
 ### 3a. Sealed channels (capability enforcement)
 
@@ -68,6 +159,33 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   it; the first grant **seals** it. Sealed channels require a valid
   `channel_pub` token for publish/send_to and a `channel_sub` token for
   receive. Revoking the last grant re-opens the channel.
+- Expiry does not unseal. A channel stays sealed while any grant of the
+  kind exists for it, expired or not; an expired token no longer
+  validates. The expiry sweep deletes an expired grant only while another
+  grant for the same `(kind, target)` remains that is unexpired or newer
+  (`created_at`, then `id`), so the newest expired grant stays.
+- From workflow code, revoking a capability succeeds only for the
+  instance that issued it (`granted_by`). Any other instance gets
+  `not_owner`, recorded like other step errors. An unknown capability id
+  is a successful no-op. Storage-level and admin APIs keep their
+  unconditional forms.
+- Capability key. A port can be given a key (an app option, else the
+  environment variable `DURAX_CAPABILITY_KEY`, whose UTF-8 bytes are the
+  key). With a key, a new capability's secret is
+  `hex(HMAC-SHA256(key, capability_id))` (lowercase, 64 characters), and
+  the recorded step holds only `{"id", "kind", "target", "derived": true}`;
+  a replay derives the token again. Without a key the token is stored in
+  plain text in the recorded step. Every worker sharing a database uses
+  the same key, and the key must not change while instances that issued
+  capabilities are alive.
+- CloudEvents ingress respects seals. When the channel an incoming event
+  is published to (its `type`, or `type:{instance}` for a targeted event)
+  is sealed for `channel_pub`, the event must carry a valid token in the
+  extension attribute `capabilitytoken` (binary mode: header
+  `ce-capabilitytoken`). Otherwise the endpoint answers HTTP 403 with
+  `{"error", "error_type": "Forbidden", "retryable": "false"}`, publishes
+  nothing and starts no workflow. The attribute is stripped from the
+  extensions stored with the message.
 - Enforcement in receive runs after the replay-cache lookup so replays
   of a completed receive never re-check (revocation must not break
   replay determinism).
@@ -81,9 +199,11 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 - A sandboxed instance MUST NOT mint capabilities: implementations reject
   `issue_capability` when the caller's own instance row has `sandboxed=1`.
 - Sandbox state is inherited downward: when instance creation names a
-  parent (spawn/supervision) or a continuation (`continued_from`), a
-  sandboxed parent forces the child/continuation row to `sandboxed=1`.
-  There is no operation that clears the flag.
+  parent (spawn/supervision), a sandboxed parent forces the child row to
+  `sandboxed=1`. A recur continues the same instance (§5) and keeps its
+  flag; rows that an older version created as a continuation
+  (`continued_from`) inherited it the same way. There is no operation
+  that clears the flag.
 - Delegation needs no additional mechanism: a parent passes existing
   capability tokens to the child through the child input.
 - Phase B enforcement is application-layer only. Code running in the
@@ -97,7 +217,14 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   input data), claim (oldest open task per channel, conditional UPDATE —
   exactly one winner), complete/fail with result.
   Model: `spec/TaskClaim.tla`.
-- Claiming stamps `claimed_at` and increments `attempts`.
+- Claiming stamps `claimed_at` and increments `attempts`. The claimant
+  learns which task it claimed from the claim itself (pick an id, claim
+  that id, read that id), never by re-querying its newest claimed task.
+  Model: `spec/TaskClaimReadBack.tla`.
+- Completion is fenced on the attempt as well as on `claimed_by`
+  (`AND attempts = <attempt the claim returned>`): the claimant is the
+  instance id, and one instance can hold two attempts of the same task.
+  Model: `spec/TaskReclaimAttempts.tla`.
 - **Orphan reclaim**: a claim whose `claimed_at` is older than the lock
   lease (300s) is presumed dead; the leader sweep returns such tasks to
   `open` so another worker can retry. There is exactly one reclaimer
@@ -109,24 +236,46 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 ## 5. Recur (bounded-history iteration)
 
 - `recur(new_input)` archives the instance's history and continues the
-  workflow logically as a tail call, preventing unbounded history growth
-  in long-running loops.
-- romancy continues on the **same instance id** with `input_data`
-  replaced by the new input; edda/shikibu continue on a **new instance**
-  linked by `continued_from`. Both must guarantee the new input is what
-  the next iteration actually receives — history archival must not drop
-  it, and storage inserts into archive tables must name their columns.
-- An instance in `recurred` status counts as ALIVE for supervision
-  purposes (it is mid-flight, not dead).
+  workflow as a tail call on the **same instance id**, preventing
+  unbounded history growth in long-running loops.
+- One transaction, after proving the run still holds the lock (a run
+  that lost its lease changes nothing):
+  1. move the instance's history rows to the archive (inserts into
+     archive tables name their columns);
+  2. delete its channel subscriptions (with their wait registrations),
+     timer subscriptions and group memberships, but keep its
+     `channel_delivery_cursors`, so a re-subscribed broadcast channel
+     continues after the last message delivered before the recur;
+  3. delete its registered compensations: each iteration is a finished
+     unit, and a failure in a later one must not undo an earlier one;
+  4. set `input_data` to the new input;
+  5. set status `recurred`.
+- A port may run the next iteration at once. In any case a sweep picks up
+  `recurred` instances whose lock is free or expired, sets them
+  `running` and runs them from empty history with the new input, so a
+  crash after the commit loses nothing.
+- Everything bound to the instance id survives an iteration: actor
+  names, monitors (as target and as watcher), capabilities it issued,
+  tasks, `/actor/{id}/` files and the sandbox flag. `recurred` is alive:
+  no DOWN is sent and no name is freed for it.
+- `continued_from` is no longer written. Rows written by an older
+  version that continued on a new id keep theirs.
 
 ## 6. Actors, registry, monitors
 
 - `actor_registry` maps logical actor names to instances; registration
   is idempotent per name, and the mapping is how senders address stable
   actors across restarts.
+- From workflow code, unregistering a name succeeds only for the instance
+  that holds it; any other instance gets `not_owner` (recorded). An
+  unbound name is a successful no-op.
+- The name of an instance that reached a terminal status is freed
+  whether or not anyone monitors it.
 - `Monitor`/`Unmonitor` produce DOWN notifications to watchers when the
   target terminates. DOWN is a wake-up signal, never the authority:
-  watchers must confirm against the actual instance status row.
+  watchers must confirm against the actual instance status row. The
+  sweep sends a DOWN only for a monitor row it deleted, so each monitor
+  gets at most one.
 
 ## 7. Supervision
 
@@ -134,7 +283,9 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   a static child set: spawn, observe, restart per strategy.
 - Restart means a NEW instance of the same workflow with the same input;
   child ids are deterministic — `{supervisor}:{child_name}:g{gen}` — so
-  a replayed spawn is idempotent.
+  a replayed spawn is idempotent. A supervisor that recurs keeps its id,
+  so its child ids stay stable; a child that recurs stays the same child
+  and is not restarted while alive.
 - Strategies: `one_for_one` (restart only the dead child), `one_for_all`
   (restart all non-terminal children), `rest_for_one` (restart the dead
   child and all started after it). Restart modes: `permanent` (always),
@@ -143,10 +294,15 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   by crashing the supervisor itself; initial spawns never count.
 - The poll is authoritative — instance rows decide who is dead; sleep
   (or DOWN messages, where they survive iteration) only bounds latency.
-- Restarting a live child cancels it best-effort before spawning the
-  replacement generation; cancellation is cooperative and racy by
-  design, so the generation-encoded id is what actually retires the old
-  child.
+- Restarting a live child cancels it with a conditional update
+  (non-terminal → `cancelled`). If the cancel matches no row the child
+  reached a terminal status first: the supervisor applies the child's
+  restart mode to that status instead of respawning it unconditionally.
+  Terminal statuses are sticky (§1). With both, a
+  transient child that completed is never respawned by a sibling's
+  restart; with a best-effort cancel whose result is ignored it can be.
+  Model: `spec/SupervisorRestartCAS.tla`. The generation-encoded id
+  still makes a replayed spawn idempotent.
 
 ## 8. Shared filesystem
 
@@ -158,3 +314,38 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 - Writes are conditional PUTs with conflict detection
   (`spec/ActorFS.tla`); large payloads belong in the CAS blob store,
   referenced as `blob:sha256:{hex}`.
+
+## 9. Database dialects
+
+- Every session uses UTC as its time zone: timestamp columns hold UTC
+  wall clocks, and the database's `NOW()` must agree with the timestamps
+  the ports write.
+- Every MySQL session runs at `READ COMMITTED`, PostgreSQL's default.
+  The protocols here are not designed for REPEATABLE READ's stale
+  snapshots and next-key/gap locks. `RowsAffected` counts matched rows
+  (§1).
+- A deadline (timer, receive timeout) never passes early. SQLite stores
+  timestamps as text to the second and MySQL in `TIMESTAMP(0)` columns,
+  so a deadline with a fraction loses it. Either round the deadline up to
+  a whole second before storing it (romancy's timers, which expire at
+  `deadline <= now`), or expire it only once the stored second is past
+  (`deadline < now`, romancy's receive timeouts).
+- An insert that may hit an existing row is a no-op on conflict
+  (`ON CONFLICT DO NOTHING`; on MySQL, handle the duplicate-key error).
+  Never MySQL's `INSERT IGNORE`: it also turns truncation and foreign-key
+  errors into warnings.
+- MySQL compares identifiers (instance ids, channel names, actor names,
+  paths, capability targets) under the database's collation. With the
+  default `utf8mb4_0900_ai_ci` that ignores case and accents, which
+  PostgreSQL and SQLite do not. Create the database with a binary
+  collation (`utf8mb4_0900_bin`) for byte-exact comparison. Do not change
+  the collation of single columns: a capability target and the channel
+  or path it guards must compare the same way.
+- SQLite file databases run in WAL mode. There a transaction that reads
+  before its first write fails at once with `SQLITE_BUSY` or
+  `SQLITE_BUSY_SNAPSHOT` when another connection wrote in between
+  (`busy_timeout` does not help). An activity attempt that fails this way
+  is rolled back and run again in a new transaction; the restart is not a
+  retry (at most 10 restarts). An activity nested in another activity's
+  transaction does not restart on its own; the error goes to the outer
+  attempt.
