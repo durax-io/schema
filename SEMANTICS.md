@@ -136,13 +136,19 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   wait slot only while that subscriber is waiting on the channel;
   otherwise nothing ever reads the record and the message is lost.
   Model: `spec/CompetingMessageClaimSplit.tla`.
+- A message's data is JSON (`data_type` `json`, in `data`) or bytes
+  (`binary`, in `data_binary`). Each runtime publishes its byte type as
+  bytes and receives bytes as it: Go `[]byte`, Python `bytes`, a Ruby
+  String in the binary encoding (ASCII-8BIT). Any other value is JSON, a
+  string among them.
 - A delivery may record a message in the history of an instance of
   another runtime (a runtime delivers to every instance waiting on the
   channel, whatever its framework), so every runtime replays the receive
-  records that the others write. A record of JSON data says so
-  (`"data_type": "json"`), whatever runtime writes it: Edda takes a
-  record without it for one that its versions before 0.17 wrote, which
-  recorded only objects.
+  records that the others write. A record says what its data is,
+  whatever runtime writes it: JSON data as it is with `"data_type":
+  "json"`, bytes in base64 with `"data_type": "binary"`, which a replay
+  returns as the same bytes. Edda takes a record without `data_type` for
+  one that its versions before 0.17 wrote, which recorded only objects.
 - Receive/registering a wait and releasing the instance lock is one
   atomic storage operation; a message pending at registration time keeps
   the instance runnable instead (missed-wakeup closure).
@@ -280,9 +286,24 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   attributes in `ce-*` headers (at least `ce-specversion`) and the data
   in its body, its Content-Type being the `datacontenttype`. The body of
   a request in neither mode is read as a structured event, whatever its
-  Content-Type. The batched mode is not supported. JSON data reaches the
-  workflow as its JSON value; other data as the runtime's text or bytes,
-  or a runtime that takes only JSON data refuses it as unreadable.
+  Content-Type. The batched mode is not supported.
+- The data is read by its `datacontenttype` (without parameters), the
+  same way in both modes:
+  - a JSON type (`*/json`, `*/*+json`): its JSON value; data that is not
+    JSON is unreadable;
+  - `text/*`: a JSON string of the text if it is UTF-8, otherwise bytes;
+  - any other type: bytes;
+  - no type: in structured mode, the `data` member's JSON value or the
+    bytes of `data_base64`; in binary mode, the body's JSON value if it is
+    JSON, otherwise bytes.
+
+  A structured `data_base64` is decoded and then read by the type (with
+  `application/json` it is a JSON value). With a type that is not JSON,
+  the `data` member is the text of the data, and must be a string or the
+  event is unreadable: its UTF-8 bytes are the data (with
+  `application/xml`, the string's bytes). Empty data (an empty body, an
+  empty `data_base64`) is no data. Bytes are stored as a binary message
+  (§3), so each runtime receives them as its byte type.
 - Every runtime stores an event in one form, so a workflow of any
   runtime receives what another stored: one channel message whose data
   is the event's data (JSON `null` for none), what a receive of the
