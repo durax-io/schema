@@ -147,6 +147,16 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   only `waiting` to `running`. A wait registration therefore exists only
   while the instance is waiting, and a completed instance is never
   resumed. Model: `spec/WaitRegistrationSub.tla`.
+- One receive may wait on several channels (`wait_event` waits on the
+  event type and on the caller's direct channel, §3c). The wait is
+  registered on each of those subscriptions with the same activity id,
+  its timeout on the first one only, and a message pending on any of
+  them keeps the instance runnable. A delivery, a timeout or the requeue
+  sweep ends the wait on all of them; a delivery on one channel after
+  that finds no wait. Such a receive takes the oldest pending message of
+  its channels first.
+- Pending messages are taken in row id order (the numeric
+  `channel_messages.id`; the broadcast cursor is a row id).
 - Transactional publishing: messages inserted inside an activity
   transaction are only delivered to waiting subscribers after commit;
   rollback undoes both.
@@ -157,6 +167,18 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   split point, since instance ids may contain `:`. Sending to `L:X`
   (send_to, a publish to the physical name, a targeted CloudEvent) stays
   allowed.
+- A direct channel is its instance's mailbox: it keeps what is sent to
+  it. A subscription to the caller's own direct channel `L:{self}`
+  receives the messages sent to it before the subscription too; a port
+  that reads direct channels with a broadcast cursor starts it at 0
+  unless a delivery cursor exists.
+- Broadcast positions are durable. Every port reads and advances
+  `channel_delivery_cursors` (instance, channel → last delivered row id)
+  and creates it when a subscription starts. A port that also keeps
+  `channel_subscriptions.cursor_message_id` reads the later of the two:
+  another runtime's delivery may advance only the durable cursor.
+  Unsubscribing and recur (§5) keep the durable cursor, so subscribing
+  again continues where the subscription stopped.
 - Cursor reads are read steps and need a `channel_sub` token on a sealed
   channel:
   - `read_channel_since(channel, message_id)` returns the messages after
@@ -249,6 +271,24 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 - Senders retry, so an event is delivered at least once: a retry after a
   partial store or a lost answer stores it again. The ingress does not
   deduplicate on the CloudEvent `id`.
+- An event for one instance (the extension attribute
+  `romancyinstanceid`, `eddainstanceid` or `shikibuinstanceid`) is stored
+  on that instance's direct channel `type:{instance}`, never on `type`:
+  no other instance receives it, and the seal check (§3a) is made on that
+  channel. In the instance, `wait_event(type)` reads `type` and
+  `type:{self}` and waits on both (§3), so it receives the event even
+  when it arrived before the wait. A plain receive on `type` reads only
+  the events for every waiter; a direct receive (or, where a direct
+  subscription makes `receive(type)` read the direct channel, any
+  receive and `wait_event` after it) reads only the targeted ones. A
+  publish with a target instance from workflow code stores on the same
+  direct channel.
+- Upgrade: an instance that began waiting before this rule waits on
+  `type` alone (its `type` subscription carries the wait, its
+  `type:{self}` subscription does not). When an event for it is stored
+  and cannot be delivered, the runtime that stored it takes the
+  instance's lock, re-checks that, ends the wait and sets the instance
+  running; its next `wait_event` reads the event from the direct channel.
 - Work that runs after the answer is tracked: shutdown waits for it or
   cancels it, within a bound, before it closes storage. A crash or a
   cancellation loses nothing that was stored. An undelivered message
