@@ -136,6 +136,13 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   wait slot only while that subscriber is waiting on the channel;
   otherwise nothing ever reads the record and the message is lost.
   Model: `spec/CompetingMessageClaimSplit.tla`.
+- A delivery may record a message in the history of an instance of
+  another runtime (a runtime delivers to every instance waiting on the
+  channel, whatever its framework), so every runtime replays the receive
+  records that the others write. A record of JSON data says so
+  (`"data_type": "json"`), whatever runtime writes it: Edda takes a
+  record without it for one that its versions before 0.17 wrote, which
+  recorded only objects.
 - Receive/registering a wait and releasing the instance lock is one
   atomic storage operation; a message pending at registration time keeps
   the instance runnable instead (missed-wakeup closure).
@@ -276,6 +283,22 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   Content-Type. The batched mode is not supported. JSON data reaches the
   workflow as its JSON value; other data as the runtime's text or bytes,
   or a runtime that takes only JSON data refuses it as unreadable.
+- Every runtime stores an event in one form, so a workflow of any
+  runtime receives what another stored: one channel message whose data
+  is the event's data (JSON `null` for none), what a receive of the
+  channel returns. Its metadata holds the event's attributes under `ce_`
+  keys: `ce_specversion`, `ce_id`, `ce_source` and `ce_type`, those of
+  `ce_time`, `ce_datacontenttype`, `ce_dataschema` and `ce_subject` that
+  the event has (a runtime stamps no time on an event without one), and
+  `ce_extensions`, an object of the extension attributes without
+  `capabilitytoken`. A runtime may keep keys of its
+  own beside them. The `ce_` keys are reserved for the attributes:
+  `wait_event` returns the data with them, and the data alone for a
+  message without them (one published from workflow code). Earlier
+  versions stored other forms (romancy the attributes and the data
+  together in the message data, shikibu the attributes under their own
+  names in the metadata), and each runtime still reads its own, which
+  pending messages and recorded receives keep.
 - An event that cannot be read, or lacks one of the required attributes
   `specversion`, `id`, `source` and `type` (an empty one is missing), is
   answered with HTTP 400 and a false `retryable`, and nothing is stored.
