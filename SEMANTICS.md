@@ -231,6 +231,32 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   database enforcement (for example PostgreSQL row-level security) is
   Phase C scope and is not implied by this flag.
 
+### 3c. CloudEvents ingress
+
+- The endpoint answers `202` only once the event is stored: its channel
+  message is committed, and so is the instance of each workflow that the
+  runtime starts for the event's type. What follows (waking the
+  subscribers waiting on the channel, the first runs of those instances,
+  application handlers) may run before or after the answer, and its
+  errors do not change the answer: a workflow that fails in its first
+  run has still accepted the event.
+- An event that cannot be parsed, or has no `type` (which names its
+  channel), is answered with HTTP 400 and a false `retryable`, and
+  nothing is stored. An event that cannot be stored is answered with
+  HTTP 500 and a true `retryable`. A runtime that is not running (not
+  started, or shutting down) may refuse events with HTTP 503, also
+  retryable.
+- Senders retry, so an event is delivered at least once: a retry after a
+  partial store or a lost answer stores it again. The ingress does not
+  deduplicate on the CloudEvent `id`.
+- Work that runs after the answer is tracked: shutdown waits for it or
+  cancels it, within a bound, before it closes storage. A crash or a
+  cancellation loses nothing that was stored. An undelivered message
+  stays pending, and the sweep that returns a waiting instance with a
+  pending message to running (§3) resumes its waiters. An instance whose
+  first run did not finish is resumed like any other running instance
+  (§1). Application handlers that are not workflows are not run again.
+
 ## 4. Tasks (claimable work items)
 
 - `actor_tasks` is the language-neutral work queue: post (with optional
