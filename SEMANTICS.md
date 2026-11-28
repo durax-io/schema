@@ -169,9 +169,14 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   allowed.
 - A direct channel is its instance's mailbox: it keeps what is sent to
   it. A subscription to the caller's own direct channel `L:{self}`
-  receives the messages sent to it before the subscription too; a port
-  that reads direct channels with a broadcast cursor starts it at 0
-  unless a delivery cursor exists.
+  receives the messages sent to it before the subscription too, but
+  never one the instance received: a port that reads direct channels
+  with a broadcast cursor starts it, unless a delivery cursor exists,
+  after the last message of the channel that the instance's history
+  (archived iterations included) records as received, and at 0 when
+  there is none. This covers an instance that a version keeping the
+  position only in its subscription ran (edda before the durable
+  cursors), once a recur or an unsubscribe deleted the subscription.
 - Broadcast positions are durable. Every port reads and advances
   `channel_delivery_cursors` (instance, channel → last delivered row id)
   and creates it when a subscription starts. A port that also keeps
@@ -257,14 +262,26 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 
 - The endpoint answers `202` only once the event is stored: its channel
   message is committed, and so is the instance of each workflow that the
-  runtime starts for the event's type. What follows (waking the
-  subscribers waiting on the channel, the first runs of those instances,
-  application handlers) may run before or after the answer, and its
-  errors do not change the answer: a workflow that fails in its first
-  run has still accepted the event.
-- An event that cannot be parsed, or has no `type` (which names its
-  channel), is answered with HTTP 400 and a false `retryable`, and
-  nothing is stored. An event that cannot be stored is answered with
+  runtime starts for the event's type (none for a targeted event, see
+  below). What follows (waking the subscribers waiting on the channel,
+  the first runs of those instances, application handlers) may run
+  before or after the answer, and its errors do not change the answer:
+  a workflow that fails in its first run has still accepted the event.
+- The endpoint reads both content modes of the CloudEvents HTTP binding.
+  A structured-mode request (Content-Type `application/cloudevents+json`)
+  carries the event in its body. A binary-mode request carries the
+  attributes in `ce-*` headers (at least `ce-specversion`) and the data
+  in its body, its Content-Type being the `datacontenttype`. The body of
+  a request in neither mode is read as a structured event, whatever its
+  Content-Type. The batched mode is not supported. JSON data reaches the
+  workflow as its JSON value; other data as the runtime's text or bytes,
+  or a runtime that takes only JSON data refuses it as unreadable.
+- An event that cannot be read, or lacks one of the required attributes
+  `specversion`, `id`, `source` and `type` (an empty one is missing), is
+  answered with HTTP 400 and a false `retryable`, and nothing is stored.
+  The type names the channel, and the id is what a waiting workflow
+  tells a retried event by: a runtime does not make one up for an event
+  without it. An event that cannot be stored is answered with
   HTTP 500 and a true `retryable`. A runtime that is not running (not
   started, or shutting down) may refuse events with HTTP 503, also
   retryable.
@@ -275,14 +292,15 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   `romancyinstanceid`, `eddainstanceid` or `shikibuinstanceid`) is stored
   on that instance's direct channel `type:{instance}`, never on `type`:
   no other instance receives it, and the seal check (§3a) is made on that
-  channel. In the instance, `wait_event(type)` reads `type` and
-  `type:{self}` and waits on both (§3), so it receives the event even
-  when it arrived before the wait. A plain receive on `type` reads only
-  the events for every waiter; a direct receive (or, where a direct
-  subscription makes `receive(type)` read the direct channel, any
-  receive and `wait_event` after it) reads only the targeted ones. A
-  publish with a target instance from workflow code stores on the same
-  direct channel.
+  channel. It is for its target only, so it starts no workflow and runs
+  no application handler of its type. In the instance,
+  `wait_event(type)` reads `type` and `type:{self}` and waits on both
+  (§3), so it receives the event even when it arrived before the wait.
+  A plain receive on `type` reads only the events for every waiter; a
+  direct receive (or, where a direct subscription makes `receive(type)`
+  read the direct channel, any receive and `wait_event` after it) reads
+  only the targeted ones. A publish with a target instance from workflow
+  code stores on the same direct channel.
 - Upgrade: an instance that began waiting before this rule waits on
   `type` alone (its `type` subscription carries the wait, its
   `type:{self}` subscription does not). When an event for it is stored
