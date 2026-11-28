@@ -17,6 +17,14 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 
 - A workflow instance runs on at most one worker at a time. Mutual
   exclusion is a database claim, not an external lock service.
+- `workflow_instances.framework` names the runtime that runs the
+  instance: `go` (romancy), `python` (edda), `ruby` (shikibu). Each
+  runtime claims and resumes only the instances of its own framework, and
+  its recovery sweeps (stale locks, expired timers, receive timeouts) do
+  the same. Whoever creates an instance therefore writes the framework of
+  the runtime that will run it, including a supervisor that spawns a
+  child of another runtime (§7). The runtime that implements a workflow
+  never runs a row tagged with another framework.
 - `TryAcquireLock` is a single conditional UPDATE; the row counts as
   acquired iff `RowsAffected == 1`. No check-then-act. `RowsAffected`
   must count matched rows, not changed rows (MySQL: `clientFoundRows` /
@@ -315,6 +323,20 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   restart; with a best-effort cancel whose result is ignored it can be.
   Model: `spec/SupervisorRestartCAS.tla`. The generation-encoded id
   still makes a replayed spawn idempotent.
+- A child may be a workflow of another runtime. Its spec names the
+  child's framework (by default the supervisor's own), and the supervisor
+  writes it on the child row (§1). Status reads and the conditional
+  cancel do not depend on the framework, so such a child is watched,
+  stopped and restarted like any other.
+- The supervisor cannot know another runtime's source hash, so that
+  child's row gets an empty `source_hash`, which every runtime accepts
+  for any version of the workflow it registers. The supervisor makes sure
+  the `(workflow_name, '')` row exists in `workflow_definitions`, which
+  the instance row references.
+- A child without an input gets its runtime's empty input: `{}` for
+  `python` and `ruby`, whose workflows take the input as keyword
+  arguments (so it must be a JSON object), and `null` for `go`, which
+  decodes it into the zero value of the workflow's input type.
 
 ## 8. Shared filesystem
 
