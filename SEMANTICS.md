@@ -45,6 +45,17 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 - A crashed worker's instances are recovered by the stale-lock sweep,
   which re-claims expired leases and resumes them. Re-execution is safe
   because workflow logic is deterministic replay over recorded history.
+- A graceful shutdown hands back the locks it may hold, so that the next
+  process does not wait out their leases: the leader lock in
+  `system_locks` (released by the process's own id, whatever the process
+  believes about its leadership), the claimed instances it has not
+  started, and any lock whose acquisition the shutdown cut short. A
+  statement that a cancel cuts short can have committed while the driver
+  reports the cancel. So an acquisition that fails is followed by a
+  release that matches only its own token, and a batch claim runs apart
+  from the cancel, so that the process sees what it claimed. A run
+  handed a lock its caller holds (a batch claim) owns that lock, and
+  releases it when the run cannot start.
 - Model: `spec/InstanceClaim.tla`, `spec/EpochFencing.tla`,
   `spec/EpochFencingRuns.tla` (per-run credentials).
 - Terminal statuses are exactly `completed`, `failed` and `cancelled`,
@@ -404,6 +415,40 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   pending message to running (§3) resumes its waiters. An instance whose
   first run did not finish is resumed like any other running instance
   (§1). Application handlers that are not workflows are not run again.
+
+### 3d. Transactional outbox
+
+- An outbox event is a row of `outbox_events`, written in the caller's
+  transaction. A relayer sends it later, at least once, as a CloudEvent
+  over HTTP: `id` is the event id, `type` and `source` are the row's,
+  `time` is its `created_at`, and `datacontenttype` is its
+  `content_type`. Rows carry no framework: the relayer of every runtime
+  sends every row, whichever runtime wrote it.
+- The data is JSON or bytes, as in a channel message (§3). Each
+  runtime's byte type (Go `[]byte`; Python `bytes`, `bytearray` and
+  `memoryview`; a Ruby String in ASCII-8BIT) is written as a binary row:
+  `data_type` `binary`, the bytes in `event_data_binary`, `event_data`
+  NULL. Any other value is a JSON row: `data_type` `json`, its JSON text
+  in `event_data`, `event_data_binary` NULL. A row whose `data_type` is
+  not `binary` is read as JSON (romancy wrote an empty `data_type` before
+  v0.9.1).
+- `content_type` is the media type the caller gives, otherwise
+  `application/json` for JSON data and `application/octet-stream` for
+  bytes.
+- The relayer sends the data in a form that the ingress (§3c) reads back
+  as it was written. Bytes are sent as bytes: the body in binary mode,
+  `data_base64` in structured mode. JSON data with a JSON type is sent as
+  its JSON value. With a type that is not JSON, a JSON string is sent as
+  its text, and any other JSON value as its JSON text; with `text/*` the
+  ingress reads either back as a string.
+- A direct send that does not go through the outbox (edda's
+  `send_event`) follows the same rules.
+- Earlier versions sent other forms. romancy sent bytes as a base64 JSON
+  string and could not send a binary row. edda's relayer sent no
+  `datacontenttype` and the send time as `time`, and its `send_event`
+  wrapped data that is not an object in `{"_data": ...}` and failed on
+  bytes. shikibu could not send a binary row and wrote no
+  `content_type`.
 
 ## 4. Tasks (claimable work items)
 
