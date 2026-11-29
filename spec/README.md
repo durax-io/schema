@@ -72,6 +72,8 @@ replacement generation may run its side effects again.
   (app-clock writes compared against `NOW()`, session time zones) need a
   conformance test, not a model.
 - Transactional publish (post-commit delivery / rollback non-delivery).
+- The commit order of a channel's ids (SEMANTICS §3, the channel insert
+  lock): covered by the ports' storage conformance tests, not by a model.
 - Compensation (saga) ordering and idempotency.
 - Outbox event claiming.
 

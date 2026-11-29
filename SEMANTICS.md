@@ -170,6 +170,52 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   its channels first.
 - Pending messages are taken in row id order (the numeric
   `channel_messages.id`; the broadcast cursor is a row id).
+- The ids of one channel commit in id order. Every insert into
+  `channel_messages` (a publish or send_to, from workflow code or inside
+  an activity, a CloudEvent, a DOWN, a task notice) first takes the
+  channel's insert lock in its transaction, before the row gets its id,
+  and keeps it until the transaction commits or rolls back. An insert
+  outside a transaction runs in a short transaction of its own: an
+  autocommit statement would release the lock before the insert. Of two
+  ids of a channel, the smaller then belongs to the transaction of the
+  larger or to one that ended before the larger was assigned, and the
+  database makes a commit visible before it releases the transaction's
+  locks. (This relies on ids being assigned in increasing order:
+  PostgreSQL's `SERIAL` with the sequence's default `CACHE 1`, InnoDB's
+  `AUTO_INCREMENT`.) What a reader sees of a channel is therefore a
+  prefix of its ids, and a position it advances (a
+  delivery cursor, the `MAX(id)` a subscription starts at, the id a
+  `read_channel_after` caller keeps) never passes a message that commits
+  later. Without the lock, transaction A takes id 5, B takes 6 and
+  commits, a reader delivers 6 and moves its cursor to 6, and 5, committed
+  after, is never delivered. Competing receives go by claims, not
+  positions, and lose nothing either way.
+  - PostgreSQL:
+    `SELECT pg_advisory_xact_lock(hashtextextended('durax:channel:' || $1::text, 0))`
+    with the channel name as `$1`. The server computes the key, so every
+    runtime takes the same lock. Two names whose keys collide share a lock,
+    which only makes their publishers wait for each other.
+  - MySQL: `INSERT INTO channel_publish_locks (channel) VALUES (?) ON
+    DUPLICATE KEY UPDATE channel = channel`, the exclusive lock on the
+    channel's row. MySQL has no transaction-scoped advisory lock:
+    `GET_LOCK` belongs to the session, and on a pooled connection it
+    outlives the transaction. A lock row may be deleted at any time; the
+    next insert creates it again.
+  - SQLite: none. One connection writes at a time, until it commits.
+
+  Every runtime that writes to the database takes the lock: a single
+  inserter without it reopens the race for every reader. A receive that
+  reads several channels keeps a position per channel, so the lock of each
+  channel is enough; it takes the oldest message pending when it reads
+  them, and a message that commits later on another of its channels may
+  have a smaller id and comes next. Publishers to one channel wait for each
+  other's commits, so a transactional activity that publishes holds the
+  channel until it commits. Two transactions that publish to two channels
+  in opposite orders can deadlock; the database aborts one (§9). On
+  PostgreSQL each channel a transaction locks takes an entry of the shared
+  lock table (`max_locks_per_transaction` × `max_connections`), so a
+  transaction that publishes to thousands of channels needs it raised or
+  its publishes split.
 - Transactional publishing: messages inserted inside an activity
   transaction are only delivered to waiting subscribers after commit;
   rollback undoes both.
@@ -518,3 +564,12 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   BEGIN only before the first write (Python's sqlite3) must be made to
   begin the transaction before the SAVEPOINT, or releasing the savepoint
   commits.
+- A transaction that PostgreSQL or MySQL aborts to break a deadlock
+  (SQLSTATE `40P01`, error 1213), such as one of two that take the insert
+  locks of two channels in opposite orders (§3), is a conflict of the same
+  kind: an activity attempt it aborts is rolled back and run again in a
+  new transaction, and the restart is not a retry (the same bound of 10).
+  A primitive's step transaction it aborts ends the run (§2a). MySQL rolls
+  the whole transaction back, so the statements after the error would run
+  outside any transaction: code that gets the error returns it instead of
+  going on with the transaction.
