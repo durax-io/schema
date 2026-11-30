@@ -563,16 +563,17 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   Model: `spec/TaskClaim.tla`.
 - On PostgreSQL and MySQL a claim picks its task with `SELECT ... ORDER BY
   created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED` and claims it in the same
-  transaction, which holds the row until it ends (with no transaction of
-  its own, the claim makes one). Concurrent claims on one channel then take
-  different tasks at once. Before, every claim picked the oldest open task,
-  the losers waited for the winner's commit and retried on the next one,
-  and a claim that lost three times returned no task while open tasks
-  remained. The index `idx_actor_tasks_channel_state` is
-  `(channel, state, created_at, id)`: MySQL locks every row a locking read
-  reads, and without the claim order in the index a claim reads and locks
-  every open task of its channel to sort them, so a concurrent claim finds
-  none. SQLite has one writer, and its claim does not lock.
+  transaction, which holds the row until it ends (with no transaction of its
+  own, the claim makes one). Concurrent claims on one channel then take
+  different tasks instead of waiting for one another's rows. Before, every
+  claim picked the oldest open task, the losers waited for the winner's
+  commit and retried on the next one, and a claim that lost three times
+  returned no task while open tasks remained. The index
+  `idx_actor_tasks_channel_state` is `(channel, state, created_at, id)`:
+  MySQL locks every row a locking read reads, and without the claim order in
+  the index a claim reads and locks every open task of its channel to sort
+  them, so a concurrent claim finds none. SQLite has one writer, and its
+  claim does not lock.
 - A claim returns no task when none can be claimed now: every open task of
   the channel is held by a claim in progress, or there is none. A claim
   that rolls back aborts its run, whose replay claims again, so its task is

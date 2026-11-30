@@ -15,7 +15,7 @@ EXTENDS Naturals, FiniteSets
 (* a CLAIM — CAS-guarded or not. The interesting race: two workers pick    *)
 (* the same open task and both attempt to claim it. SKIP LOCKED only       *)
 (* narrows which tasks a PICK sees, so the guard still decides the race    *)
-(* where a pick does not lock (SQLite, or a claim outside a transaction).  *)
+(* where a pick does not lock (SQLite).                                    *)
 (*                                                                          *)
 (* Configs:                                                                 *)
 (*   old: unconditional claim write (no CAS guard) -> violated             *)
