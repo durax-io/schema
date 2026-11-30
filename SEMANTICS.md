@@ -65,6 +65,12 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   instances only. A `compensating` instance is already winding down;
   cancelling it would stop its compensations half-way, so cancel answers
   "not cancellable" and leaves it alone.
+- Names that begin with `durax.` or with a runtime's own prefix
+  (`romancy.`, `edda.`, `shikibu.`) are reserved for the frameworks:
+  channels, actor names, workflow names and activity ids. A `durax.` name
+  belongs to a protocol that every runtime speaks (requests §3f, values
+  §8). A runtime's own prefix names its internal workflows, steps,
+  channels and actor names, which the other runtimes leave alone.
 
 ## 2. Deterministic replay
 
@@ -114,8 +120,10 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   `task_conflict`, `task_not_found`, `actor_name_taken`, `fs_conflict`,
   `sandboxed`, `channel_forbidden`, `not_owner`, `cursor_not_found`,
   `invalid_argument` (argument validation, unserializable payloads, bad
-  paths or kinds: anything detected before storage is touched). A replay
-  restores the code as the port's error class.
+  paths or kinds: anything detected before storage is touched),
+  `instance_exists` (an instance id that a step would create exists
+  already, §7a, §10). A replay restores the code as the port's error
+  class.
 - Any other error (driver and storage errors, unexpected exceptions) is
   not recorded: it **aborts the run**. The primitive raises a run-abort
   error, every later primitive and activity in the same run fails with
@@ -130,6 +138,43 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 - A blocking receive refused on a sealed channel records the refusal
   (code `channel_forbidden`) at the receive's id, so a replay returns the
   same error even after the grants changed.
+
+### 2b. Patching (changing the code of running workflows)
+
+- `patched(id)` lets workflow code take a new branch in new instances and
+  in instances that have not reached the call yet, while an instance that
+  went past it on the old code keeps the old branch. A run answers once
+  for each id; a later call in the same run returns the same answer.
+- The answer, in this order:
+  1. the history of the instance's current iteration has the marker of
+     `id`: true;
+  2. a recorded entry that the run has not replayed yet comes after every
+     entry it has replayed (by history row id): false, and nothing is
+     recorded. The instance went past this point on the old code;
+  3. otherwise the run appends the marker and answers true. The marker is
+     a `PatchMarker` event at the activity id `{runtime}.patch:{id}`
+     (`romancy.patch:`, `edda.patch:`, `shikibu.patch:`) with the data
+     `{"patch_id": id}`, appended in a fenced write (§1).
+- The recorded entries are the records a replay hands back in place of
+  running code: activity results and failures, step records (§2a), and
+  the outcomes of receives, receive timeouts, timers and event waits. The
+  record an iteration starts with after a recur (§5) counts as replayed
+  from the start of the run. Markers and compensation records are not
+  entries.
+- So an instance that recorded nothing after the place of the call takes
+  the new branch. Nothing the old code did after that place is in its
+  history, so the new branch cannot contradict it.
+- A marker write that fails aborts the run (§2a): the answer is recorded
+  before the workflow acts on it.
+- Inside an activity body or a compensation, `patched` answers true and
+  records nothing: these always run the current code.
+- An id is 1 to 200 bytes. Any other id is a programming error and records
+  nothing: romancy aborts the run, and edda and shikibu raise their
+  invalid-argument error.
+- There is no deprecation call. Once no instance that may take the old
+  branch remains, delete the call together with the old branch; markers
+  left in histories are ignored. A recur starts a fresh history, so the
+  next iteration answers true.
 
 ## 3. Channels
 
@@ -450,6 +495,65 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   bytes. shikibu could not send a binary row and wrote no
   `content_type`.
 
+### 3e. Messages from outside workflows
+
+- Application code outside any workflow can store a message for
+  workflows: `send_to_workflow(instance, channel, data)` on the instance's
+  direct channel `channel:{instance}` (what `send_to` does from workflow
+  code), and `publish_to_channel(channel, data)` on `channel` (what
+  `publish` does). The data and the optional metadata follow §3.
+- A direct send needs a target that exists and has not ended. An unknown
+  instance is "not found", a completed, failed or cancelled one "already
+  ended", and nothing is stored.
+- A sealed channel (§3a) needs a valid capability token for the channel
+  the message is stored on, as at the ingress (§3c).
+- The call returns once the message is stored. Inside the caller's
+  database transaction the message commits or rolls back with it. The
+  wake of the subscribers waiting on the channel follows the commit; if
+  it never runs, the message stays pending and the requeue sweep resumes
+  its waiters (§3).
+- An app that is not running (not started, or shutting down) refuses the
+  call with an "app not running" error and stores nothing, as the
+  ingress answers 503 (§3c).
+
+### 3f. Requests
+
+- A request is a message with a durable answer. Its protocol is the same
+  in every runtime, so a caller of any runtime can ask a workflow of any
+  runtime, and its names use the shared prefix `durax.` (§1).
+- The request travels on the target instance's direct channel of
+  `durax.request.{name}`, that is on `durax.request.{name}:{instance}`,
+  as the JSON object `{"id": request id, "data": JSON value}`. A request
+  id is 1 to 200 bytes, and it is unique per target instance across
+  names.
+- The answer is a sequence of JSON messages on the channel
+  `durax.reply:{instance}:{request id}`, to which nobody subscribes:
+  `{"state": "accepted"}`, then one final state, `{"state": "done",
+  "data": JSON value}` or `{"state": "rejected", "reason": string}`. The
+  first final state is the answer. Readers skip messages they cannot
+  read.
+- The workflow side (`receive_request(name)`) subscribes to
+  `durax.request.{name}` in direct mode and receives from it. A message
+  that is not such an object (no non-empty string `id`, or no `data`) is
+  skipped. For the others an effect step accepts the request: it
+  publishes `accepted`, unless the reply channel holds a message already.
+  Then the request was received before (a redelivery, or a caller that
+  sent it again), and it is skipped. Data that the workflow cannot decode
+  into the type it expects is rejected with a reason, and the receive
+  goes on.
+- `respond` and `reject` are effect steps that publish the final state.
+  A request is answered once: a second answer is `invalid_argument`.
+- The caller side (`request(instance, name, data)`, outside workflows)
+  reads the reply channel first. A final state there is the answer, so a
+  call with the id of an answered request returns that answer. A request
+  that was accepted is not sent again; any other is sent as a direct send
+  (§3e). Then the caller reads the reply channel until the final state
+  arrives or its own deadline passes. When it sees the instance in a
+  terminal status, it reads the reply channel once more, because the
+  answer and the end are separate commits; without a final state it
+  answers "unanswered". A rejection is an error that carries the reason.
+- Answers last as long as channel messages are kept (their retention).
+
 ## 4. Tasks (claimable work items)
 
 - `actor_tasks` is the language-neutral work queue: post (with optional
@@ -499,6 +603,13 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   no DOWN is sent and no name is freed for it.
 - `continued_from` is no longer written. Rows written by an older
   version that continued on a new id keep theirs.
+- `history_stats` (romancy `GetHistoryStats`) is a recorded read step
+  (§2a). It returns the number of history rows of the current iteration
+  and the total length in bytes of their `event_data` and
+  `event_data_binary`, so that a workflow can decide when to recur. The
+  numbers are the runtime's own, because the runtimes record different
+  amounts. Inside an activity body it reads the current history and
+  records nothing.
 
 ## 6. Actors, registry, monitors
 
@@ -515,6 +626,11 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   watchers must confirm against the actual instance status row. The
   sweep sends a DOWN only for a monitor row it deleted, so each monitor
   gets at most one.
+- The runtime that ends an instance (completion, failure, cancel) sends
+  the DOWNs of the monitors on it right after the end commits, and wakes
+  the watchers that wait for them. The sweep stays as the backstop. A
+  DOWN still goes out only for a monitor row that its sender deleted, so
+  each monitor gets at most one.
 
 ## 7. Supervision
 
@@ -557,6 +673,32 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   arguments (so it must be a JSON object), and `null` for `go`, which
   decodes it into the zero value of the workflow's input type.
 
+### 7a. Child workflows
+
+- A workflow starts a child (`start_child`) with an effect step. In one
+  transaction it creates the child's instance (`running` and unlocked,
+  with the parent as `parent_instance_id` and the framework of the
+  parent's runtime) and the parent's monitor on it. A replay returns the
+  same child. A child id given by the caller that exists already is
+  `instance_exists` (§2a). The child of a sandboxed parent is sandboxed
+  (§3b). A child is a workflow of the parent's runtime.
+- The logical channel of the monitor says what happens when the parent
+  ends first: `{runtime}.link.{child}` (linked, the default) or
+  `{runtime}.watch.{child}` (detached). The DOWN arrives on the parent's
+  direct channel of it (§6).
+- When a parent ends (completed, failed, cancelled) before a linked
+  child, its runtime cancels the child right after the parent's end, with
+  §1's cancel: the child's compensations run, and a `compensating` child
+  is left alone. The leader sweep, which finds the link monitors whose
+  watcher has ended, is the backstop. A detached child keeps running. A
+  parent that recurs has not ended, and its monitors survive (§5).
+- `result` waits for the DOWN on that direct channel. The channel is a
+  mailbox (§3), so a child that ended before the wait is seen at once.
+  Then a recorded read step reads the child's row: the output of a
+  completed child, or an error for a failed child (with its message) or
+  a cancelled one. Calling `result` again on the same handle returns the
+  same outcome.
+
 ## 8. Shared filesystem
 
 - Two namespaces: `/actor/{id}/...` (private; only the owning instance
@@ -567,6 +709,15 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 - Writes are conditional PUTs with conflict detection
   (`spec/ActorFS.tla`); large payloads belong in the CAS blob store,
   referenced as `blob:sha256:{hex}`.
+- Values publish pieces of workflow state for code outside the workflow.
+  `set_value(key, value)` writes the value's JSON to
+  `/actor/{id}/.durax/values/{key}` with a conditional put on the version
+  it read. From workflow code it is an effect step; inside an activity
+  body it is part of the activity's transaction. A key is 1 to 200 bytes
+  and has no `/`. `get_value(instance, key)`, outside workflows, reads
+  that file: an unknown instance is "not found", a missing file "no
+  value". Values survive recur and the end of the instance, and every
+  runtime reads the values of the others.
 
 ## 9. Database dialects
 
@@ -618,3 +769,76 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   the whole transaction back, so the statements after the error would run
   outside any transaction: code that gets the error returns it instead of
   going on with the transaction.
+
+## 10. Schedules
+
+- A schedule starts runs of a workflow at the times of a cron expression
+  or of a fixed interval. It belongs to the runtime that created it: it
+  is an instance of that runtime's built-in workflow `{runtime}.schedule`
+  (instance id `{runtime}.schedule:{id}:{uuid}`), and it holds the actor
+  name `{runtime}.schedule:{id}`, which makes its id unique among that
+  runtime's schedules. Creating the instance and taking the name is one
+  transaction, and the name of an ended schedule instance is taken over.
+- The state (the definition, counters and runs) is the instance's input.
+  Every change is a recur (§5), so the history stays short. The current
+  time enters through a recorded step.
+- A cron expression has five fields (minute, hour, day of month, month,
+  day of week) of `*`, numbers, ranges, lists and steps. Month and day
+  names are case-insensitive, and day of week 0 and 7 are both Sunday.
+  The descriptors `@yearly`, `@annually`, `@monthly`, `@weekly`,
+  `@daily`, `@midnight` and `@hourly` stand for the usual expressions. As
+  in Vixie cron, the two day fields are ORed when neither begins with
+  `*`, and ANDed when either does.
+- A cron schedule fires at wall-clock minutes in its IANA time zone (UTC
+  by default), each matching minute once. A minute that a backward clock
+  change repeats fires at its first occurrence. A minute that a forward
+  change skips fires at the first instant after the gap, so all the
+  minutes one jump skips share that instant.
+- An interval schedule fires at the Unix epoch plus its offset plus every
+  multiple of its interval (an interval of at least 1 second, and
+  0 <= offset < interval).
+- An effect step starts a run: in one transaction it creates the run's
+  instance and the schedule's monitor on it, on the schedule's own direct
+  channel of `{runtime}.schedule`. The run's id is
+  `{schedule id}-{fire time}`, the fire time in UTC in RFC 3339 with a
+  fraction of a second only when it has one, without trailing zeros
+  (`nightly-2026-12-01T02:00:00Z`). So a fire starts at most one run, and
+  an id that exists already counts the fire as skipped. The run may be a workflow of
+  another runtime, whose row is written as §7 writes such a child (empty
+  source hash, `{}` for no input).
+- The overlap policy says what a fire does while a run that the schedule
+  started is running:
+  - `skip` (the default): the fire counts as skipped.
+  - `buffer_one`: one fire waits and starts when the runs have ended; a
+    further fire while one waits is skipped.
+  - `allow_all`: the fire starts a run anyway.
+  - `cancel_other`: the fire waits, an activity of the schedule cancels
+    the running runs with §1's cancel (their compensations run), and the
+    fire starts when they have ended. A cancel that finds a run's lock
+    held is tried again after 1 second, then after twice as long each
+    time, up to 30 seconds. A further fire replaces the waiting one,
+    which counts as skipped, and a fire that is due when the runs have
+    ended starts in place of the waiting one.
+- Catch-up: when a schedule was not running at its fire times (downtime,
+  a long replay), it starts only the latest fire it missed, and only if
+  that fire is no older than the catch-up window (0 for no limit,
+  otherwise at least 10 seconds). The other fires count as missed.
+- A paused schedule starts nothing on its own, and pausing it drops a
+  waiting fire, which counts as skipped. Resuming counts fires from the
+  resume on. An update replaces the definition (with the same id) and
+  counts fires from the update on. A trigger starts a run at once,
+  whatever the overlap policy and the pause.
+- Pause, resume, update and trigger are requests (§3f's message and reply
+  channel) on the schedule instance's direct channel of
+  `{runtime}.schedule`. A control that changes the state is answered
+  after the state that has it is stored: the schedule keeps the answer in
+  its state, recurs, and publishes the answer as a recorded step at the
+  start of the next iteration. So a describe after the call returns shows
+  the change. A control that changes nothing is answered at once, and so
+  is one that the schedule rejects (an update for another id, an unknown
+  control). A schedule that ends before answering is "not found".
+- Delete cancels the schedule's instance (§1's cancel), and tries again
+  while the instance is locked. The runs that are running go on.
+- Describe and list read the state from the instance's input: the
+  definition, the next fire times, the running runs, the last ten runs,
+  and the skipped and missed counts.
