@@ -512,9 +512,10 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   wake of the subscribers waiting on the channel follows the commit; if
   it never runs, the message stays pending and the requeue sweep resumes
   its waiters (§3).
-- An app that is not running (not started, or shutting down) refuses the
-  call with an "app not running" error and stores nothing, as the
-  ingress answers 503 (§3c).
+- A runtime whose ingress refuses events while it is not running (§3c)
+  refuses these calls too, with an "app not running" error, and stores
+  nothing. romancy and edda refuse; shikibu, whose web-only processes
+  never start, does not.
 
 ### 3f. Requests
 
