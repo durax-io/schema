@@ -690,9 +690,13 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 - When a parent ends (completed, failed, cancelled) before a linked
   child, its runtime cancels the child right after the parent's end, with
   §1's cancel: the child's compensations run, and a `compensating` child
-  is left alone. The leader sweep, which finds the link monitors whose
-  watcher has ended, is the backstop. A detached child keeps running. A
-  parent that recurs has not ended, and its monitors survive (§5).
+  is left alone. A child whose run holds its lock at that moment cannot
+  be cancelled yet; a run releases its lock when it suspends or ends, so
+  the runtime tries again shortly (romancy: after 50 ms, then twice as
+  long each time up to 1 s, for up to 30 s). The leader sweep, which finds
+  the link monitors whose watcher has ended, is the backstop. A detached
+  child keeps running. A parent that recurs has not ended, and its
+  monitors survive (§5).
 - `result` waits for the DOWN on that direct channel. The channel is a
   mailbox (§3), so a child that ended before the wait is seen at once.
   Then a recorded read step reads the child's row: the output of a
