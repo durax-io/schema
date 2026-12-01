@@ -602,9 +602,9 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   instance id, and one instance can hold two attempts of the same task.
   Model: `spec/TaskReclaimAttempts.tla`.
 - **Orphan reclaim**: a claim whose `claimed_at` is older than the lock
-  lease (300s) is presumed dead; the leader sweep returns such tasks to
-  `open` so another worker can retry. There is exactly one reclaimer
-  (the leader) so reclaim itself needs no additional protocol.
+  lease (300s by default) is presumed dead; the leader sweep returns such
+  tasks to `open` so another worker can retry. There is exactly one
+  reclaimer (the leader) so reclaim itself needs no additional protocol.
 - `wait_task`/`wait_any_task` are receives on the `{channel}:tasks`
   lifecycle event stream; poll observations are authoritative, the
   stream is only a wake-up.
