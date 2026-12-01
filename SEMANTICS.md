@@ -42,6 +42,19 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   old run's writes fail. Fencing on the worker id alone does not achieve
   this. A stale holder detecting `ErrLockNotHeld` must abort its run
   without further writes.
+- Resumption claims on PostgreSQL and MySQL select with `FOR UPDATE SKIP
+  LOCKED` and lease the rows in the same transaction, so concurrent
+  workers take disjoint batches. MySQL locks every row a locking read
+  reads. A claim that orders its candidates (romancy and shikibu take the
+  oldest `updated_at` first) must read them in that order from an index:
+  when MySQL sorts them, the claim locks them all and a concurrent claim
+  finds none. The index `idx_instances_claim` on `(status, framework,
+  updated_at)` gives that order for one status. The claim names it in an
+  optimizer hint, `/*+ INDEX(workflow_instances idx_instances_claim) */`,
+  because MySQL sorts a small table without it, and a claim of two
+  statuses (`running` and `recurred`) claims them one after the other.
+  PostgreSQL, and MySQL for a claim without an order (edda), lock only
+  the rows a claim returns.
 - A crashed worker's instances are recovered by the stale-lock sweep,
   which re-claims expired leases and resumes them. Re-execution is safe
   because workflow logic is deterministic replay over recorded history.
