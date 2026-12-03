@@ -74,6 +74,17 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 - Terminal statuses are exactly `completed`, `failed` and `cancelled`,
   and they are sticky: no timer, channel, completion, cancel or resume
   path moves a row off them. `recurred` is not terminal (§5).
+- A recovery sweep acts only on what its scan read, because a scan can
+  be overtaken: two leaders can run for a while (a leader paused longer
+  than its lease goes on with the batch it read before the pause), and a
+  job queue can hand one timer to two jobs. A receive timeout fires only
+  while the wait the scan saw (the same activity id and deadline) is
+  still the instance's current one. A timer fire deletes the timer row
+  the scan returned, by its `id`, in the transaction that records the
+  fire and makes the instance `running`, and goes on only when that
+  delete removed the row. Matching the timer id is not enough: the
+  instance can wait under the same timer id again (a recur restarts the
+  id counters), and firing the stale read would end that wait early.
 - `cancel` is accepted for `running`, `waiting_for_*` and `recurred`
   instances only. A `compensating` instance is already winding down;
   cancelling it would stop its compensations half-way, so cancel answers
