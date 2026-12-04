@@ -204,6 +204,47 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   left in histories are ignored. A recur starts a fresh history, so the
   next iteration answers true.
 
+### 2c. Activity identity (idempotency keys)
+
+- A runtime tells an activity body, and a compensation, which call it is
+  running: the instance id, the workflow name, the activity id, the
+  attempt, whether it is a compensation, and an idempotency key (romancy
+  `GetActivityInfo(ctx)`, edda `get_activity_info(ctx)`, shikibu
+  `ctx.activity_info`). Workflow code gets none. A nested activity (§2)
+  sees the outer call's identity.
+- In a compensation the activity id is the id of the call it
+  compensates, and the attempt is 1.
+- The attempt counts the body's attempts in one execution of the call,
+  from 1. A restart of an attempt after a database write conflict is not
+  a retry and does not count. A later run that executes the call again,
+  after the run that started it was lost, counts from 1 again.
+- The key is the same on every attempt of one activity call and on every
+  execution of it, on any worker. It differs for every other call:
+  another activity id, the same id in another iteration (§5), another
+  instance. A compensation entry has its own key: the same each time that
+  compensation runs, and different from the key of the call it
+  compensates.
+- The key is the lowercase hex SHA-256 of the JSON text of an array:
+  `["{runtime}.activity.v1", instance_id, iteration, activity_id]` for an
+  activity, and `["{runtime}.compensation.v1", instance_id,
+  compensation_id]` for a compensation, where `compensation_id` is the
+  entry's row id in `workflow_compensations`. Keys of different runtimes
+  need not be comparable, since an instance runs in one runtime (§1).
+- `iteration` is an integer that is the same for every run of one
+  iteration, and larger in each later iteration that ran an activity.
+  romancy uses the history row id of the record that opened the iteration
+  (0 in the first one). edda and shikibu use the largest
+  `workflow_history_archive.id` of the instance (0 before the first
+  recur): a recur archives the iteration's history in the transaction
+  that sets the next input, and nothing deletes archived rows.
+- A run reads `iteration` once, before the workflow code runs. A run that
+  lost its lock to a run that has since recurred keeps the iteration it
+  started in, so its keys do not collide with the next iteration's calls
+  of the same activity ids.
+- The key makes a call that runs again idempotent only where the called
+  system deduplicates by it (an `Idempotency-Key` header, a request id).
+  The runtime does not deduplicate the effects of activities itself.
+
 ## 3. Channels
 
 - Three modes: `broadcast` (every subscriber receives every message),
