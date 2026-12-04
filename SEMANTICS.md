@@ -62,7 +62,8 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   process does not wait out their leases: the leader lock in
   `system_locks` (released by the process's own id, whatever the process
   believes about its leadership), the claimed instances it has not
-  started, and any lock whose acquisition the shutdown cut short. A
+  started, the outbox events its relayer claimed and has not sent (back
+  to pending), and any lock whose acquisition the shutdown cut short. A
   statement that a cancel cuts short can have committed while the driver
   reports the cancel. So an acquisition that fails is followed by a
   release that matches only its own token, and a batch claim runs apart
@@ -74,6 +75,9 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 - Terminal statuses are exactly `completed`, `failed` and `cancelled`,
   and they are sticky: no timer, channel, completion, cancel or resume
   path moves a row off them. `recurred` is not terminal (§5).
+- The leader lock is held under an id unique to the process, not under
+  a configured worker name: processes that share a worker name would
+  otherwise all take the lock as its holder and all act as leader.
 - A recovery sweep acts only on what its scan read, because a scan can
   be overtaken: two leaders can run for a while (a leader paused longer
   than its lease goes on with the batch it read before the pause), and a
