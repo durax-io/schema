@@ -231,7 +231,8 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   entry's row id in `workflow_compensations`. Keys of different runtimes
   need not be comparable, since an instance runs in one runtime (§1).
 - `iteration` is an integer that is the same for every run of one
-  iteration, and larger in each later iteration that ran an activity.
+  iteration. Once an iteration has run an activity, every later
+  iteration has a larger value.
   romancy uses the history row id of the record that opened the iteration
   (0 in the first one). edda and shikibu use the largest
   `workflow_history_archive.id` of the instance (0 before the first
