@@ -126,6 +126,18 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   running its body, did not, so a later top-level call of the same
   activity received the nested call's result. History recorded that way
   is left as it is.
+- A compensation is stored once for each registration the workflow
+  makes. One registered by an activity (romancy `WithCompensation`, edda
+  `@on_failure`) is stored with the activity's completion record, for
+  transactional and non-transactional activities alike; a replay returns
+  the recorded result and does not register it again. One registered by
+  workflow code (edda `register_compensation`, shikibu `on_failure`) is
+  reached again by every replay: the n-th registration of an
+  (activity id, compensation name) pair in a run is the n-th entry stored
+  with that pair, and a registration whose entry is stored writes nothing.
+  Before this rule every replay stored another entry, and the
+  compensation ran once per entry when the workflow failed or was
+  cancelled.
 - Channel receives, timer sleeps, and event waits are suspension points
   whose outcomes are recorded; replay consumes the recordings.
 - Anything nondeterministic needed by workflow logic (status reads of
