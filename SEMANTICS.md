@@ -879,6 +879,26 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   the whole transaction back, so the statements after the error would run
   outside any transaction: code that gets the error returns it instead of
   going on with the transaction.
+- On PostgreSQL a runtime may send NOTIFY to wake the loops of other
+  processes sooner. The runtimes share the channels, so a notification
+  has the same JSON payload whichever runtime sends it:
+  - `workflow_resumable`: an instance became resumable.
+    `{"wf_id": instance id, "wf_name": workflow name}`, the name when
+    known.
+  - `workflow_channel_message`: a channel message was stored.
+    `{"ch": channel, "msg_id": message_id}`.
+  - `workflow_outbox_pending`: an outbox event was stored.
+    `{"evt_id": event id, "evt_type": event type}`.
+  - `workflow_timer_expired`: despite the name, a timer was registered.
+    `{"wf_id": instance id, "timer_id": timer id, "expires_at": RFC 3339}`.
+
+  A notification goes out after the commit of what it announces (a
+  NOTIFY sent inside the transaction does that) and is only a hint: a
+  runtime works without it, through its polling and sweeps, and a
+  receiver reads only the keys it uses. A runtime that delivers on a
+  channel notification takes the channel from `ch`, and a leader that
+  sleeps until its earliest timer can wake for an earlier one from
+  `expires_at`.
 
 ## 10. Schedules
 
