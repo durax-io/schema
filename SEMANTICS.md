@@ -18,10 +18,10 @@ of it (git submodule or vendored copy) and migrate in lockstep.
 - A workflow instance runs on at most one worker at a time. Mutual
   exclusion is a database claim, not an external lock service.
 - `workflow_instances.framework` names the runtime that runs the
-  instance: `go` (romancy), `python` (edda), `ruby` (shikibu). Each
-  runtime claims and resumes only the instances of its own framework, and
-  its recovery sweeps (stale locks, expired timers, receive timeouts) do
-  the same. Whoever creates an instance therefore writes the framework of
+  instance: `go` (romancy), `python` (edda), `ruby` (shikibu),
+  `typescript` (Taikyu). Each runtime claims and resumes only the
+  instances of its own framework, and its recovery sweeps (stale locks,
+  expired timers, receive timeouts) do the same. Whoever creates an instance therefore writes the framework of
   the runtime that will run it, including a supervisor that spawns a
   child of another runtime (§7). The runtime that implements a workflow
   never runs a row tagged with another framework.
@@ -94,8 +94,8 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   cancelling it would stop its compensations half-way, so cancel answers
   "not cancellable" and leaves it alone.
 - Names that begin with `durax.` or with a runtime's own prefix
-  (`romancy.`, `edda.`, `shikibu.`) are reserved for the frameworks:
-  channels, actor names, workflow names and activity ids. A `durax.` name
+  (`romancy.`, `edda.`, `shikibu.`, `taikyu.`) are reserved for the
+  frameworks: channels, actor names, workflow names and activity ids. A `durax.` name
   belongs to a protocol that every runtime speaks (requests §3f, values
   §8). A runtime's own prefix names its internal workflows, steps,
   channels and actor names, which the other runtimes leave alone.
@@ -222,10 +222,13 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   running: the instance id, the workflow name, the activity id, the
   attempt, whether it is a compensation, and an idempotency key (romancy
   `GetActivityInfo(ctx)`, edda `get_activity_info(ctx)`, shikibu
-  `ctx.activity_info`). Workflow code gets none. A nested activity (§2)
-  sees the outer call's identity.
+  `ctx.activity_info`, Taikyu the fields of `ActivityContext`). Workflow
+  code gets none. A nested activity (§2) sees the outer call's identity.
 - In a compensation the activity id is the id of the call it
-  compensates, and the attempt is 1.
+  compensates. The attempt is 1 where a compensation runs once (romancy,
+  edda, shikibu); Taikyu retries a compensation under its activity's
+  retry policy, and the attempt counts those attempts from 1, as for an
+  activity.
 - The attempt counts the body's attempts in one execution of the call,
   from 1. A restart of an attempt after a database write conflict is not
   a retry and does not count. A later run that executes the call again,
@@ -246,7 +249,7 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   iteration. Once an iteration has run an activity, every later
   iteration has a larger value.
   romancy uses the history row id of the record that opened the iteration
-  (0 in the first one). edda and shikibu use the largest
+  (0 in the first one). edda, shikibu and Taikyu use the largest
   `workflow_history_archive.id` of the instance (0 before the first
   recur): a recur archives the iteration's history in the transaction
   that sets the next input, and nothing deletes archived rows.
@@ -770,10 +773,11 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   for any version of the workflow it registers. The supervisor makes sure
   the `(workflow_name, '')` row exists in `workflow_definitions`, which
   the instance row references.
-- A child without an input gets its runtime's empty input: `{}` for
-  `python` and `ruby`, whose workflows take the input as keyword
-  arguments (so it must be a JSON object), and `null` for `go`, which
-  decodes it into the zero value of the workflow's input type.
+- A child without an input gets its runtime's empty input: `null` for
+  `go`, which decodes it into the zero value of the workflow's input
+  type, and `{}` for the others: `python` and `ruby` take the input as
+  keyword arguments (so it must be a JSON object), and `typescript`
+  passes it to the workflow as its one argument.
 
 ### 7a. Child workflows
 
@@ -911,7 +915,7 @@ of it (git submodule or vendored copy) and migrate in lockstep.
   (`nightly-2026-12-01T02:00:00Z`). So a fire starts at most one run, and
   an id that exists already counts the fire as skipped. The run may be a workflow of
   another runtime, whose row is written as §7 writes such a child (empty
-  source hash, `{}` for no input).
+  source hash, and §7's empty input when there is none).
 - The overlap policy says what a fire does while a run that the schedule
   started is running:
   - `skip` (the default): the fire counts as skipped.
